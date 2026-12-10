@@ -1,0 +1,35 @@
+{
+  "expo": {
+    "name": "AnyPay",
+    "slug": "anypay",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./src/assets/icon.png",
+    "scheme": "anypay",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "splash": {
+      "image": "./src/assets/splash.png",
+      "backgroundColor": "#FAF8F4",
+      "resizeMode": "contain"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./src/assets/adaptive-icon.png",
+        "backgroundColor": "#FAF8F4"
+      },
+      "package": "com.anypay.mobile",
+      "permissions": [
+        "CAMERA"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "AnyPay needs camera access to scan merchant QR codes."
+        }
+      ]
+    ]
+  }
+}
