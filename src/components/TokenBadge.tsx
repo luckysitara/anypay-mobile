@@ -1,14 +1,15 @@
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Image, Text, StyleSheet } from 'react-native';
 import { tokenColor } from '../theme/colors';
 import { Fonts } from '../theme/typography';
 
 interface Props {
   symbol: string;
+  logoUri?: string;
   size?: number;
 }
 
-export function TokenBadge({ symbol, size = 38 }: Props) {
+export function TokenBadge({ symbol, logoUri, size = 40 }: Props) {
   const color = tokenColor(symbol);
   return (
     <View
@@ -18,19 +19,20 @@ export function TokenBadge({ symbol, size = 38 }: Props) {
           width: size,
           height: size,
           borderRadius: size / 2,
-          backgroundColor: color + '24',
-          borderColor: color + '59',
+          backgroundColor: color + '18',
         },
       ]}
     >
-      <Text
-        style={[
-          styles.label,
-          { color, fontSize: size * 0.28 },
-        ]}
-      >
-        {symbol.slice(0, 3)}
-      </Text>
+      {logoUri ? (
+        <Image
+          source={{ uri: logoUri }}
+          style={{ width: size * 0.7, height: size * 0.7, borderRadius: size * 0.35 }}
+        />
+      ) : (
+        <Text style={[styles.fallback, { color, fontSize: size * 0.32 }]}>
+          {symbol.slice(0, 2)}
+        </Text>
+      )}
     </View>
   );
 }
@@ -39,9 +41,8 @@ const styles = StyleSheet.create({
   badge: {
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
   },
-  label: {
+  fallback: {
     fontFamily: Fonts.bold,
   },
 });

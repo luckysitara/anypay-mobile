@@ -185,6 +185,107 @@ export function demoConnectResult(): ConnectResult {
   };
 }
 
+export async function signAndSendTransaction(
+  cluster: Cluster,
+  recipientBase58: string,
+  amountLamports: number,
+  splMint?: string,
+  authToken?: string
+): Promise<{ success: boolean; signature: string; error?: string }> {
+  const mwa = await getMwaModule();
+  if (!mwa) {
+    return { success: false, signature: '', error: 'MWA not available' };
+  }
+
+  try {
+    const web3 = require('@solana/web3.js');
+    const rpcUrl = cluster === 'mainnet-beta'
+      ? 'https://api.mainnet-beta.solana.com'
+      : 'https://api.devnet.solana.com';
+    const connection = new web3.Connection(rpcUrl, 'confirmed');
+
+    const result = await mwa.transact(async (wallet: any) => {
+      let auth;
+      if (authToken) {
+        try {
+          auth = await wallet.reauthorize({
+            auth_token: authToken,
+            identity: { name: 'AnyPay', uri: 'https://anypay.app', icon: 'favicon.ico' },
+          });
+        } catch {
+          auth = await wallet.authorize({
+            identity: { name: 'AnyPay', uri: 'https://anypay.app', icon: 'favicon.ico' },
+            cluster,
+          });
+        }
+      } else {
+        auth = await wallet.authorize({
+          identity: { name: 'AnyPay', uri: 'https://anypay.app', icon: 'favicon.ico' },
+          cluster,
+        });
+      }
+
+      const senderPubkey = new web3.PublicKey(auth.accounts[0].address);
+      const recipientPubkey = new web3.PublicKey(recipientBase58);
+
+      let tx: any;
+
+      if (splMint) {
+        const splToken = require('@solana/spl-token');
+        const mintPubkey = new web3.PublicKey(splMint);
+
+        const senderAta = await splToken.getAssociatedTokenAddress(mintPubkey, senderPubkey);
+        const recipientAta = await splToken.getAssociatedTokenAddress(mintPubkey, recipientPubkey);
+
+        tx = new web3.Transaction();
+
+        try {
+          await connection.getAccountInfo(recipientAta);
+        } catch {
+          tx.add(
+            splToken.createAssociatedTokenAccountInstruction(
+              senderPubkey, recipientAta, recipientPubkey, mintPubkey
+            )
+          );
+        }
+
+        tx.add(
+          splToken.createTransferInstruction(senderAta, recipientAta, senderPubkey, amountLamports)
+        );
+      } else {
+        tx = new web3.Transaction().add(
+          web3.SystemProgram.transfer({
+            fromPubkey: senderPubkey,
+            toPubkey: recipientPubkey,
+            lamports: amountLamports,
+          })
+        );
+      }
+
+      const { blockhash } = await connection.getLatestBlockhash();
+      tx.recentBlockhash = blockhash;
+      tx.feePayer = senderPubkey;
+
+      const signed = await wallet.signTransactions({
+        transactions: [tx],
+      });
+
+      const sig = await connection.sendRawTransaction(signed[0].serialize());
+      await connection.confirmTransaction(sig, 'confirmed');
+
+      return { success: true, signature: sig };
+    });
+
+    return result as { success: boolean; signature: string };
+  } catch (err: any) {
+    return {
+      success: false,
+      signature: '',
+      error: err?.message ?? 'Transaction failed',
+    };
+  }
+}
+
 export function shortenAddress(address: string): string {
   if (address.length <= 10) return address;
   return `${address.slice(0, 4)}...${address.slice(-4)}`;

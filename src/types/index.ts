@@ -21,6 +21,7 @@ export interface WalletToken {
   symbol: string;
   name: string;
   mintAddress: string;
+  logoUri: string;
   balance: number;
   usdPrice: number;
   usdBalance: number;
@@ -102,6 +103,7 @@ export const MOCK_TOKENS: WalletToken[] = [
     symbol: 'SOL',
     name: 'Solana',
     mintAddress: 'So11111111111111111111111111111111111111112',
+    logoUri: 'https://assets.coingecko.com/coins/images/4128/small/solana.png',
     balance: 12.45,
     usdPrice: 185.32,
     usdBalance: 2307.24,
@@ -116,6 +118,7 @@ export const MOCK_TOKENS: WalletToken[] = [
     symbol: 'USDC',
     name: 'USD Coin',
     mintAddress: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+    logoUri: 'https://assets.coingecko.com/coins/images/6319/small/usdc.png',
     balance: 340.0,
     usdPrice: 1.0,
     usdBalance: 340.0,
@@ -130,6 +133,7 @@ export const MOCK_TOKENS: WalletToken[] = [
     symbol: 'BONK',
     name: 'Bonk',
     mintAddress: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263',
+    logoUri: 'https://assets.coingecko.com/coins/images/28600/small/bonk.jpg',
     balance: 8_500_000,
     usdPrice: 0.0000195,
     usdBalance: 165.75,
@@ -144,6 +148,7 @@ export const MOCK_TOKENS: WalletToken[] = [
     symbol: 'JUP',
     name: 'Jupiter',
     mintAddress: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN',
+    logoUri: 'https://assets.coingecko.com/coins/images/34188/small/jup.png',
     balance: 450.0,
     usdPrice: 0.82,
     usdBalance: 369.0,
@@ -158,6 +163,7 @@ export const MOCK_TOKENS: WalletToken[] = [
     symbol: 'WIF',
     name: 'dogwifhat',
     mintAddress: 'EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm',
+    logoUri: 'https://assets.coingecko.com/coins/images/33566/small/dogwifhat.jpg',
     balance: 320.0,
     usdPrice: 1.95,
     usdBalance: 624.0,
@@ -172,6 +178,7 @@ export const MOCK_TOKENS: WalletToken[] = [
     symbol: 'SKR',
     name: 'Seeker Genesis',
     mintAddress: 'SKRzR7HrgiKwTBQCMXGrPAMzo8H7pMFNhQzAjP6irCo',
+    logoUri: 'https://assets.coingecko.com/coins/images/4128/small/solana.png',
     balance: 1.0,
     usdPrice: 0.0,
     usdBalance: 0.0,

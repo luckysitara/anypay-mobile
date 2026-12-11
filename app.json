@@ -20,7 +20,9 @@
       },
       "package": "com.anypay.mobile",
       "permissions": [
-        "CAMERA"
+        "CAMERA",
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
       ]
     },
     "plugins": [
@@ -30,6 +32,11 @@
           "cameraPermission": "AnyPay needs camera access to scan merchant QR codes."
         }
       ]
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "db156745-d063-4c2a-a668-806bfc7a16d2"
+      }
+    }
   }
 }

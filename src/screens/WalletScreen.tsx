@@ -1,241 +1,170 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
   FlatList,
   StyleSheet,
   Pressable,
+  ActivityIndicator,
+  RefreshControl,
+  Alert,
 } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
-import { Colors, tokenColor } from '../theme/colors';
+import { Colors, Gradients, Shadows } from '../theme/colors';
 import { Fonts } from '../theme/typography';
-import { Spacing, Radii } from '../theme/spacing';
-import { ChalkCard } from '../components/ChalkCard';
 import { CoinGeckoAttribution } from '../components/CoinGeckoAttribution';
-import { SafetyPill } from '../components/SafetyPill';
+import { TokenBadge } from '../components/TokenBadge';
 import { useAppStore } from '../store/useAppStore';
-import { shortenAddress, demoConnectResult } from '../services/wallet';
+import { shortenAddress } from '../services/wallet';
 import type { WalletToken } from '../types';
 import { formatTokenQty } from '../types';
-
-type AssetFilter = 'all' | 'verified' | 'over5';
 
 export function WalletScreen() {
   const walletSession = useAppStore((s) => s.walletSession);
   const tokens = useAppStore((s) => s.customerTokens);
-  const selectedCurrency = useAppStore((s) => s.selectedCurrency);
   const rates = useAppStore((s) => s.rates);
-  const isRefreshingRates = useAppStore((s) => s.isRefreshingRates);
-  const setWalletSession = useAppStore((s) => s.setWalletSession);
-  const setIsConnectingWallet = useAppStore((s) => s.setIsConnectingWallet);
+  const isConnecting = useAppStore((s) => s.isConnectingWallet);
+  const walletError = useAppStore((s) => s.walletError);
+  const connectRealWallet = useAppStore((s) => s.connectRealWallet);
+  const refreshTokens = useAppStore((s) => s.refreshTokens);
+  const refreshRates = useAppStore((s) => s.refreshRates);
 
-  const [assetFilter, setAssetFilter] = useState<AssetFilter>('all');
+  const [refreshing, setRefreshing] = useState(false);
 
-  const totalUsd = useMemo(() => tokens.reduce((sum, t) => sum + t.usdBalance, 0), [tokens]);
+  useEffect(() => {
+    if (walletSession.connected) refreshTokens();
+  }, [walletSession.connected]);
+
+  useEffect(() => {
+    if (walletError) Alert.alert('Wallet', walletError);
+  }, [walletError]);
+
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await Promise.all([refreshTokens(), refreshRates()]);
+    setRefreshing(false);
+  }, []);
+
+  const totalUsd = useMemo(() => tokens.reduce((s, t) => s + t.usdBalance, 0), [tokens]);
   const weightedDelta = useMemo(
-    () => tokens.reduce((sum, t) => sum + t.usdBalance * (t.change24hPct / 100), 0),
+    () => tokens.reduce((s, t) => s + t.usdBalance * (t.change24hPct / 100), 0),
     [tokens]
   );
   const deltaPct = totalUsd > 0 ? (weightedDelta / totalUsd) * 100 : 0;
   const isUp = weightedDelta >= 0;
 
-  const displayedTokens = useMemo(() => {
-    let filtered = tokens;
-    if (assetFilter === 'verified') filtered = tokens.filter((t) => t.safetyStatus !== 'blocked');
-    if (assetFilter === 'over5') filtered = tokens.filter((t) => t.usdBalance >= 5);
-    return filtered.sort((a, b) => b.usdBalance - a.usdBalance);
-  }, [tokens, assetFilter]);
+  const sortedTokens = useMemo(
+    () => [...tokens].sort((a, b) => b.usdBalance - a.usdBalance),
+    [tokens]
+  );
 
-  const ratePerUsdc = rates.ratesPerUsdc[selectedCurrency.code] ?? selectedCurrency.fallbackRatePerUsdc;
-
-  const handleConnectDemo = () => {
+  const handleConnect = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    const result = demoConnectResult();
-    setWalletSession({
-      connected: true,
-      publicKeyBase58: result.publicKeyBase58,
-      walletLabel: result.walletLabel,
-      authToken: result.authToken,
-      isNonceAuthenticated: true,
-      sessionExpiresAtMillis: Date.now() + 86_400_000,
-      hasSeekerGenesisToken: true,
-    });
+    connectRealWallet();
   };
 
   const renderHeader = () => (
-    <View style={styles.headerContainer}>
-      {/* Portfolio Hero Card */}
-      <View style={styles.heroCard}>
-        {!walletSession.connected ? (
-          <View style={styles.disconnectedContent}>
-            <View style={styles.walletIconCircle}>
-              <Text style={styles.walletIconText}>{'💳'}</Text>
-            </View>
-            <Text style={styles.connectTitle}>Connect Your Solana Wallet</Text>
-            <Text style={styles.connectSubtitle}>
-              View live SPL balances, send assets to friends, receive via QR, and
-              pay gaslessly via Mobile Wallet Adapter.
+    <View style={styles.headerWrap}>
+      {!walletSession.connected ? (
+        <View style={styles.connectCard}>
+          <LinearGradient
+            colors={[...Gradients.balanceCard]}
+            style={styles.connectGradient}
+          >
+            <Text style={styles.connectTitle}>Connect Wallet</Text>
+            <Text style={styles.connectSub}>
+              Link your Solana wallet to view balances and pay with any token
             </Text>
-            <Pressable style={styles.connectButton} onPress={handleConnectDemo}>
-              <Text style={styles.connectButtonIcon}>{'💳'}</Text>
-              <Text style={styles.connectButtonText}>Connect Wallet (MWA)</Text>
-            </Pressable>
-          </View>
-        ) : (
-          <View style={styles.connectedContent}>
-            {/* Identity Strip */}
-            <View style={styles.identityRow}>
-              <View style={styles.identityLeft}>
-                <Text style={styles.walletName}>
-                  {walletSession.walletLabel || 'Solana Wallet'}
-                </Text>
-                {walletSession.hasSeekerGenesisToken && (
-                  <View style={styles.skrBadge}>
-                    <Text style={styles.skrBadgeText}>{'✅'} SKR</Text>
-                  </View>
-                )}
-              </View>
-              <Pressable
-                style={styles.addressPill}
-                onPress={() => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)}
+            <Pressable style={styles.connectBtn} onPress={handleConnect} disabled={isConnecting}>
+              <LinearGradient
+                colors={[...Gradients.accent]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.gradientBtn}
               >
-                <Text style={styles.addressText}>
-                  {shortenAddress(walletSession.publicKeyBase58)}
-                </Text>
-                <Text style={styles.copyIcon}>{'📋'}</Text>
-              </Pressable>
+                {isConnecting ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.btnText}>Connect</Text>
+                )}
+              </LinearGradient>
+            </Pressable>
+          </LinearGradient>
+        </View>
+      ) : (
+        <View style={styles.balanceOuter}>
+          <LinearGradient
+            colors={[...Gradients.balanceCard]}
+            style={styles.balanceCard}
+          >
+            <View style={styles.walletIdRow}>
+              <View style={styles.walletPill}>
+                <View style={styles.walletDot} />
+                <Text style={styles.walletLabel}>{walletSession.walletLabel || 'Wallet'}</Text>
+              </View>
+              <Text style={styles.walletAddr}>{shortenAddress(walletSession.publicKeyBase58)}</Text>
             </View>
 
-            {/* Portfolio Balance */}
-            <Text style={styles.balanceAmount}>
+            <Text style={styles.balance}>
               ${totalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </Text>
 
-            {/* 24h PnL */}
-            <View style={styles.pnlRow}>
-              <View style={[styles.pnlPill, { backgroundColor: isUp ? Colors.sageWash : Colors.crimsonWash }]}>
-                <Text style={styles.pnlArrow}>{isUp ? '↗️' : '↘️'}</Text>
-                <Text
-                  style={[
-                    styles.pnlText,
-                    { color: isUp ? Colors.emeraldOnWash : Colors.crimsonOnWash },
-                  ]}
-                >
-                  {isUp ? '+' : ''}${weightedDelta.toFixed(2)} ({isUp ? '+' : ''}{deltaPct.toFixed(2)}%)
+            <View style={styles.deltaRow}>
+              <View style={[styles.deltaPill, { backgroundColor: isUp ? Colors.greenBg : Colors.redBg }]}>
+                <Text style={[styles.deltaText, { color: isUp ? Colors.green : Colors.red }]}>
+                  {isUp ? '+' : ''}{deltaPct.toFixed(1)}%
                 </Text>
               </View>
-              <Text style={styles.pnlLabel}>24h</Text>
+              <Text style={styles.deltaLabel}>24h</Text>
             </View>
 
-            {/* Quick Actions */}
-            <View style={styles.quickActions}>
-              {[
-                { label: 'Send', icon: '⬆️', highlighted: true },
-                { label: 'Receive', icon: '⬇️', highlighted: false },
-                { label: 'Pay', icon: '🔍', highlighted: false },
-                { label: isRefreshingRates ? 'Syncing' : 'Refresh', icon: '↻', highlighted: false },
-              ].map((action) => (
-                <Pressable
-                  key={action.label}
-                  style={styles.quickActionItem}
-                  onPress={() => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)}
+            <View style={styles.actions}>
+              <Pressable style={styles.actionBtn}>
+                <LinearGradient
+                  colors={[...Gradients.accent]}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 0 }}
+                  style={styles.actionGradient}
                 >
-                  <View
-                    style={[
-                      styles.quickActionCircle,
-                      action.highlighted && styles.quickActionCircleHighlighted,
-                    ]}
-                  >
-                    <Text style={styles.quickActionIcon}>{action.icon}</Text>
-                  </View>
-                  <Text style={styles.quickActionLabel}>{action.label}</Text>
-                </Pressable>
-              ))}
-            </View>
-
-            <CoinGeckoAttribution sourceStatus={rates.sourceLabel} />
-          </View>
-        )}
-      </View>
-
-      {/* Filter Header */}
-      <View style={styles.filterHeader}>
-        <Text style={styles.assetsTitle}>Assets ({displayedTokens.length})</Text>
-        <View style={styles.filterRow}>
-          {([
-            { key: 'all', label: 'All' },
-            { key: 'verified', label: 'Verified' },
-            { key: 'over5', label: 'Over $5' },
-          ] as const).map((f) => {
-            const selected = assetFilter === f.key;
-            return (
-              <Pressable
-                key={f.key}
-                onPress={() => setAssetFilter(f.key)}
-                style={[styles.filterChip, selected && styles.filterChipSelected]}
-              >
-                <Text style={[styles.filterLabel, selected && styles.filterLabelSelected]}>
-                  {f.label}
-                </Text>
+                  <Text style={styles.actionText}>Send</Text>
+                </LinearGradient>
               </Pressable>
-            );
-          })}
+              <Pressable style={styles.actionBtnOutline}>
+                <Text style={styles.actionTextOutline}>Receive</Text>
+              </Pressable>
+            </View>
+          </LinearGradient>
         </View>
-      </View>
+      )}
+
+      {tokens.length > 0 && (
+        <View style={styles.sectionHeader}>
+          <Text style={styles.sectionTitle}>Assets</Text>
+          <CoinGeckoAttribution sourceStatus={rates.sourceLabel} />
+        </View>
+      )}
     </View>
   );
 
-  const renderToken = ({ item: token }: { item: WalletToken }) => {
-    const isTokenUp = token.change24hPct >= 0;
-    const accent = tokenColor(token.symbol);
-
+  const renderToken = ({ item: t }: { item: WalletToken }) => {
+    const up = t.change24hPct >= 0;
     return (
-      <ChalkCard style={styles.tokenCard}>
-        <View style={styles.tokenRow}>
-          <View style={styles.tokenLeft}>
-            <View
-              style={[
-                styles.tokenBadge,
-                {
-                  backgroundColor: accent + '24',
-                  borderColor: accent + '59',
-                },
-              ]}
-            >
-              <Text style={[styles.tokenBadgeLabel, { color: accent }]}>
-                {token.symbol.slice(0, 3)}
-              </Text>
-            </View>
-            <View style={styles.tokenInfo}>
-              <View style={styles.tokenNameRow}>
-                <Text style={styles.tokenName}>{token.name}</Text>
-                {token.safetyStatus === 'blocked' && <SafetyPill status="blocked" />}
-              </View>
-              <View style={styles.tokenPriceRow}>
-                <Text style={styles.tokenPrice}>
-                  ${token.usdPrice < 0.01 ? token.usdPrice.toFixed(6) : token.usdPrice.toFixed(2)}
-                </Text>
-                <Text
-                  style={[
-                    styles.tokenChange,
-                    { color: isTokenUp ? Colors.botanicalEmerald : Colors.crimsonAccent },
-                  ]}
-                >
-                  {isTokenUp ? '+' : ''}{token.change24hPct.toFixed(2)}%
-                </Text>
-              </View>
-            </View>
-          </View>
-          <View style={styles.tokenRight}>
-            <Text style={styles.tokenUsd}>
-              ${token.usdBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </Text>
-            <Text style={styles.tokenBal}>
-              {formatTokenQty(token.balance)} {token.symbol}
-            </Text>
-          </View>
+      <View style={styles.tokenRow}>
+        <TokenBadge symbol={t.symbol} logoUri={t.logoUri} size={44} />
+        <View style={styles.tokenInfo}>
+          <Text style={styles.tokenName}>{t.symbol}</Text>
+          <Text style={styles.tokenSub}>{t.name}</Text>
         </View>
-      </ChalkCard>
+        <View style={styles.tokenVal}>
+          <Text style={styles.tokenUsd}>
+            ${t.usdBalance < 0.01 ? t.usdBalance.toFixed(4) : t.usdBalance.toFixed(2)}
+          </Text>
+          <Text style={[styles.tokenChange, { color: up ? Colors.green : Colors.red }]}>
+            {up ? '+' : ''}{t.change24hPct.toFixed(1)}%
+          </Text>
+        </View>
+      </View>
     );
   };
 
@@ -243,296 +172,76 @@ export function WalletScreen() {
     <FlatList
       style={styles.root}
       contentContainerStyle={styles.content}
-      data={displayedTokens}
+      data={sortedTokens}
       keyExtractor={(t) => t.mintAddress}
       renderItem={renderToken}
       ListHeaderComponent={renderHeader}
-      ListFooterComponent={() => <View style={styles.spacer} />}
+      ListFooterComponent={() => <View style={{ height: 40 }} />}
       showsVerticalScrollIndicator={false}
+      ItemSeparatorComponent={() => <View style={styles.sep} />}
+      refreshControl={
+        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.accent} colors={[Colors.accent]} />
+      }
     />
   );
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: Colors.paperCanvas,
+  root: { flex: 1, backgroundColor: Colors.bg },
+  content: { paddingHorizontal: 20, paddingTop: 12 },
+  headerWrap: { gap: 20, marginBottom: 8 },
+
+  connectCard: { borderRadius: 24, overflow: 'hidden', ...Shadows.medium },
+  connectGradient: { padding: 28, alignItems: 'center', gap: 14, borderRadius: 24 },
+  connectTitle: { fontFamily: Fonts.bold, fontSize: 24, color: Colors.white },
+  connectSub: { fontFamily: Fonts.regular, fontSize: 15, color: Colors.textSecondary, textAlign: 'center', lineHeight: 22 },
+  connectBtn: { width: '100%', marginTop: 4 },
+  gradientBtn: { height: 52, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  btnText: { fontFamily: Fonts.bold, fontSize: 16, color: '#FFFFFF' },
+
+  balanceOuter: { borderRadius: 24, overflow: 'hidden', ...Shadows.medium },
+  balanceCard: { padding: 24, borderRadius: 24, gap: 4 },
+  walletIdRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
+  walletPill: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: 20,
+    paddingHorizontal: 10, paddingVertical: 5,
   },
-  content: {
-    padding: Spacing.xl,
-    gap: 14,
+  walletDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: Colors.green },
+  walletLabel: { fontFamily: Fonts.medium, fontSize: 12, color: 'rgba(255,255,255,0.7)' },
+  walletAddr: { fontFamily: Fonts.mono, fontSize: 11, color: 'rgba(255,255,255,0.4)' },
+
+  balance: { fontFamily: Fonts.extraBold, fontSize: 42, color: Colors.white, letterSpacing: -1 },
+
+  deltaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 },
+  deltaPill: { borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3 },
+  deltaText: { fontFamily: Fonts.semiBold, fontSize: 13 },
+  deltaLabel: { fontFamily: Fonts.regular, fontSize: 12, color: 'rgba(255,255,255,0.5)' },
+
+  actions: { flexDirection: 'row', gap: 10, marginTop: 18 },
+  actionBtn: { flex: 1, borderRadius: 14, overflow: 'hidden' },
+  actionGradient: { height: 46, alignItems: 'center', justifyContent: 'center', borderRadius: 14 },
+  actionText: { fontFamily: Fonts.bold, fontSize: 15, color: '#FFFFFF' },
+  actionBtnOutline: {
+    flex: 1, height: 46, borderRadius: 14, alignItems: 'center', justifyContent: 'center',
+    borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)',
   },
-  headerContainer: {
-    gap: 14,
-  },
-  heroCard: {
-    backgroundColor: Colors.chalkSurface,
-    borderRadius: Radii.xl,
-    borderWidth: 1,
-    borderColor: Colors.hairlineBorder,
-    padding: Spacing.xl,
-  },
-  disconnectedContent: {
-    alignItems: 'center',
-    gap: 12,
-  },
-  walletIconCircle: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: Colors.sageWash,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  walletIconText: {
-    fontSize: 24,
-  },
-  connectTitle: {
-    fontFamily: Fonts.bold,
-    fontSize: 20,
-    color: Colors.espressoInk,
-    textAlign: 'center',
-  },
-  connectSubtitle: {
-    fontFamily: Fonts.regular,
-    fontSize: 13,
-    color: Colors.graphiteSecondary,
-    textAlign: 'center',
-  },
-  connectButton: {
-    backgroundColor: Colors.botanicalEmerald,
-    borderRadius: Radii.md,
-    height: 50,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    width: '100%',
-    gap: 8,
-  },
-  connectButtonIcon: {
-    fontSize: 16,
-  },
-  connectButtonText: {
-    fontFamily: Fonts.bold,
-    fontSize: 14,
-    color: '#FFFFFF',
-  },
-  connectedContent: {
-    alignItems: 'center',
-    gap: 10,
-  },
-  identityRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    width: '100%',
-  },
-  identityLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  walletName: {
-    fontFamily: Fonts.bold,
-    fontSize: 14,
-    color: Colors.espressoInk,
-  },
-  skrBadge: {
-    backgroundColor: Colors.sageWash,
-    borderRadius: 999,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-  },
-  skrBadgeText: {
-    fontFamily: Fonts.bold,
-    fontSize: 10,
-    color: Colors.emeraldOnWash,
-  },
-  addressPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: Colors.alabasterWell,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: Colors.hairlineBorder,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    gap: 5,
-  },
-  addressText: {
-    fontFamily: Fonts.mono,
-    fontSize: 11,
-    color: Colors.espressoInk,
-  },
-  copyIcon: {
-    fontSize: 11,
-  },
-  balanceAmount: {
-    fontFamily: Fonts.extraBold,
-    fontSize: 44,
-    color: Colors.espressoInk,
-    marginTop: 8,
-  },
-  pnlRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  pnlPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    gap: 4,
-  },
-  pnlArrow: {
-    fontSize: 12,
-  },
-  pnlText: {
-    fontFamily: Fonts.monoBold,
-    fontSize: 12,
-  },
-  pnlLabel: {
-    fontFamily: Fonts.regular,
-    fontSize: 12,
-    color: Colors.graphiteSecondary,
-  },
-  quickActions: {
-    flexDirection: 'row',
-    justifyContent: 'space-evenly',
-    width: '100%',
-    marginVertical: 10,
-  },
-  quickActionItem: {
-    alignItems: 'center',
-    gap: 6,
-  },
-  quickActionCircle: {
-    width: 54,
-    height: 54,
-    borderRadius: 27,
-    backgroundColor: Colors.sageWash,
-    borderWidth: 1,
-    borderColor: Colors.sageBorder,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  quickActionCircleHighlighted: {
-    backgroundColor: Colors.botanicalEmerald,
-    borderColor: Colors.botanicalEmerald,
-  },
-  quickActionIcon: {
-    fontSize: 20,
-  },
-  quickActionLabel: {
-    fontFamily: Fonts.semiBold,
-    fontSize: 12,
-    color: Colors.espressoInk,
-  },
-  filterHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  assetsTitle: {
-    fontFamily: Fonts.bold,
-    fontSize: 20,
-    color: Colors.espressoInk,
-  },
-  filterRow: {
-    flexDirection: 'row',
-    gap: 6,
-  },
-  filterChip: {
-    height: 32,
-    paddingHorizontal: 10,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: Colors.hairlineBorder,
-    backgroundColor: Colors.chalkSurface,
-    justifyContent: 'center',
-  },
-  filterChipSelected: {
-    backgroundColor: Colors.botanicalEmerald,
-    borderColor: Colors.botanicalEmerald,
-  },
-  filterLabel: {
-    fontFamily: Fonts.semiBold,
-    fontSize: 11,
-    color: Colors.graphiteSecondary,
-  },
-  filterLabelSelected: {
-    color: '#FFFFFF',
-  },
-  tokenCard: {
-    marginBottom: 0,
-  },
+  actionTextOutline: { fontFamily: Fonts.semiBold, fontSize: 15, color: Colors.white },
+
+  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  sectionTitle: { fontFamily: Fonts.bold, fontSize: 18, color: Colors.textPrimary },
+
   tokenRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+    flexDirection: 'row', alignItems: 'center', gap: 14,
+    paddingVertical: 14, paddingHorizontal: 16,
+    backgroundColor: Colors.bgCard, borderRadius: 16,
+    borderWidth: 1, borderColor: Colors.border,
   },
-  tokenLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    flex: 1,
-  },
-  tokenBadge: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  tokenBadgeLabel: {
-    fontFamily: Fonts.bold,
-    fontSize: 12,
-  },
-  tokenInfo: {
-    flex: 1,
-    gap: 2,
-  },
-  tokenNameRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  tokenName: {
-    fontFamily: Fonts.semiBold,
-    fontSize: 15,
-    color: Colors.espressoInk,
-  },
-  tokenPriceRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  tokenPrice: {
-    fontFamily: Fonts.mono,
-    fontSize: 12,
-    color: Colors.graphiteSecondary,
-  },
-  tokenChange: {
-    fontFamily: Fonts.monoBold,
-    fontSize: 12,
-  },
-  tokenRight: {
-    alignItems: 'flex-end',
-  },
-  tokenUsd: {
-    fontFamily: Fonts.monoBold,
-    fontSize: 15,
-    color: Colors.espressoInk,
-  },
-  tokenBal: {
-    fontFamily: Fonts.regular,
-    fontSize: 11,
-    color: Colors.graphiteSecondary,
-  },
-  spacer: {
-    height: 24,
-  },
+  sep: { height: 8 },
+  tokenInfo: { flex: 1, gap: 2 },
+  tokenName: { fontFamily: Fonts.bold, fontSize: 16, color: Colors.textPrimary },
+  tokenSub: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted },
+  tokenVal: { alignItems: 'flex-end', gap: 2 },
+  tokenUsd: { fontFamily: Fonts.bold, fontSize: 16, color: Colors.textPrimary },
+  tokenChange: { fontFamily: Fonts.medium, fontSize: 12 },
 });

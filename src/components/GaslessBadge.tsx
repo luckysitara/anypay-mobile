@@ -6,8 +6,8 @@ import { Fonts } from '../theme/typography';
 export function GaslessBadge() {
   return (
     <View style={styles.container}>
-      <Text style={styles.bolt}>{'⚡'}</Text>
-      <Text style={styles.text}>Gasless {'·'} 0 SOL needed for fees</Text>
+      <View style={styles.dot} />
+      <Text style={styles.text}>Zero gas fees for customers</Text>
     </View>
   );
 }
@@ -16,21 +16,19 @@ const styles = StyleSheet.create({
   container: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: Colors.sageWash,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: Colors.sageBorder,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
     alignSelf: 'flex-start',
-    gap: 5,
+    gap: 8,
+    paddingVertical: 4,
   },
-  bolt: {
-    fontSize: 12,
+  dot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#14F195',
   },
   text: {
-    fontFamily: Fonts.semiBold,
-    fontSize: 11,
-    color: Colors.emeraldOnWash,
+    fontFamily: Fonts.medium,
+    fontSize: 13,
+    color: Colors.mutedStone,
   },
 });
