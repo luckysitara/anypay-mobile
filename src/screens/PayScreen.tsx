@@ -10,26 +10,26 @@ import {
   Modal,
   TextInput,
   ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+  Keyboard,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
-import { useNavigation } from '@react-navigation/native';
-import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
-import type { RootTabParamList } from '../../App';
 import { Colors, Gradients, Shadows } from '../theme/colors';
 import { Fonts } from '../theme/typography';
-import { CoinGeckoAttribution } from '../components/CoinGeckoAttribution';
-import { TokenBadge } from '../components/TokenBadge';
-import { SafetyPill } from '../components/SafetyPill';
 import { ReceiptModal } from '../components/ReceiptModal';
-import { CheckIcon, CopyIcon, ScanIcon } from '../components/Icons';
-import { useAppStore } from '../store/useAppStore';
+import { CloseIcon, CopyIcon, ScanIcon, SendIcon } from '../components/Icons';
+import {
+  useAppStore,
+  getActiveRatePerUsdc,
+} from '../store/useAppStore';
 import {
   FIAT_CURRENCIES,
   Payment,
-  WalletToken,
+  formatFiatAmount,
   formatTokenQty,
 } from '../types';
 import {
@@ -84,7 +84,6 @@ function parsePaymentInput(rawData: string): ParsedSolanaPay | null {
     }
   }
 
-  // Also accept raw valid Solana addresses
   if (isValidSolanaAddress(data)) {
     return { recipient: data };
   }
@@ -93,26 +92,57 @@ function parsePaymentInput(rawData: string): ParsedSolanaPay | null {
 }
 
 export function PayScreen() {
-  const navigation = useNavigation<BottomTabNavigationProp<RootTabParamList>>();
   const tokens = useAppStore((s) => s.customerTokens);
+  const payments = useAppStore((s) => s.payments);
   const walletSession = useAppStore((s) => s.walletSession);
   const settings = useAppStore((s) => s.settings);
+  const rates = useAppStore((s) => s.rates);
+  const selectedCurrency = useAppStore((s) => s.selectedCurrency);
+  const isConnecting = useAppStore((s) => s.isConnectingWallet);
+
+  const connectRealWallet = useAppStore((s) => s.connectRealWallet);
   const refreshTokens = useAppStore((s) => s.refreshTokens);
   const refreshOnChainActivity = useAppStore((s) => s.refreshOnChainActivity);
   const addPayment = useAppStore((s) => s.addPayment);
 
   const [permission, requestPermission] = useCameraPermissions();
   const [scannerOpen, setScannerOpen] = useState(false);
-  const [scannedPayment, setScannedPayment] = useState<ParsedSolanaPay | null>(null);
-  const [customAmount, setCustomAmount] = useState('');
-  const [selectedMintOverride, setSelectedMintOverride] = useState<string>(NATIVE_SOL_MINT);
-  const [refreshing, setRefreshing] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [paying, setPaying] = useState(false);
-  const [copiedMint, setCopiedMint] = useState<string | null>(null);
+
+  // Unified Pay form state (works for both QR scan & direct send)
+  const [recipient, setRecipient] = useState('');
+  const [merchantLabel, setMerchantLabel] = useState('');
+  const [amountInput, setAmountInput] = useState('');
+  const [memoInput, setMemoInput] = useState('');
+  const [referenceKey, setReferenceKey] = useState('');
+  const [lockedSplMint, setLockedSplMint] = useState<string | null>(null);
+  const [selectedMint, setSelectedMint] = useState<string>(NATIVE_SOL_MINT);
+
   const [receiptPayment, setReceiptPayment] = useState<Payment | null>(null);
 
-  const readyCount = tokens.filter((t) => t.balance > 0 && t.safetyStatus !== 'blocked').length;
+  const sortedTokens = useMemo(
+    () => [...tokens].sort((a, b) => b.usdBalance - a.usdBalance || b.balance - a.balance),
+    [tokens]
+  );
+
+  // Real recent sent recipients (deduplicated)
+  const recentRecipients = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Array<{ address: string; label: string }> = [];
+    for (const p of payments) {
+      if (p.direction === 'sent' && !seen.has(p.merchantAddress)) {
+        seen.add(p.merchantAddress);
+        list.push({
+          address: p.merchantAddress,
+          label: p.merchantName || shortenAddress(p.merchantAddress, 4),
+        });
+      }
+      if (list.length >= 6) break;
+    }
+    return list;
+  }, [payments]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -124,19 +154,38 @@ export function PayScreen() {
   }, [refreshTokens]);
 
   const applyParsedPayment = (parsed: ParsedSolanaPay) => {
-    setScannedPayment(parsed);
-    setCustomAmount(parsed.amount ?? '');
-    setSelectedMintOverride(parsed.splToken ?? NATIVE_SOL_MINT);
+    setRecipient(parsed.recipient);
+    setMerchantLabel(parsed.label ?? '');
+    if (parsed.amount) setAmountInput(parsed.amount);
+    if (parsed.message || parsed.memo) setMemoInput(parsed.message || parsed.memo || '');
+    setReferenceKey(parsed.reference ?? '');
+    if (parsed.splToken) {
+      setLockedSplMint(parsed.splToken);
+      setSelectedMint(parsed.splToken);
+    } else {
+      setLockedSplMint(null);
+      setSelectedMint(NATIVE_SOL_MINT);
+    }
+  };
+
+  const clearForm = () => {
+    setRecipient('');
+    setMerchantLabel('');
+    setAmountInput('');
+    setMemoInput('');
+    setReferenceKey('');
+    setLockedSplMint(null);
   };
 
   const openScanner = async () => {
+    Keyboard.dismiss();
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     if (!permission?.granted) {
       const result = await requestPermission();
       if (!result.granted) {
         Alert.alert(
           'Camera Permission Needed',
-          'Enable camera access in system settings to scan Solana Pay QR codes, or paste a payment link below.'
+          'Allow camera access in Android Settings to scan QR codes, or paste a Solana Pay link / address directly.'
         );
         return;
       }
@@ -145,16 +194,16 @@ export function PayScreen() {
     setScannerOpen(true);
   };
 
-  const handlePasteLink = async () => {
+  const handlePaste = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const text = await Clipboard.getStringAsync();
-    const parsed = parsePaymentInput(text);
+    const clip = (await Clipboard.getStringAsync()).trim();
+    const parsed = parsePaymentInput(clip);
     if (parsed) {
       applyParsedPayment(parsed);
     } else {
       Alert.alert(
-        'Nothing to Pay',
-        'Copy a Solana Pay link (solana:...) or a valid Solana wallet address to your clipboard first.'
+        'Nothing Valid on Clipboard',
+        'Copy a Solana Pay link (solana:...) or a valid Solana wallet address first.'
       );
     }
   };
@@ -169,14 +218,14 @@ export function PayScreen() {
       setScannerOpen(false);
     } else {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      Alert.alert('Invalid QR Code', 'Expected a Solana Pay QR code or valid Solana wallet address.');
+      Alert.alert('Unrecognized QR', 'Please scan a Solana Pay QR code or Solana wallet address.');
       setTimeout(() => setScanning(false), 1800);
     }
   };
 
+  const activeMint = lockedSplMint ?? selectedMint;
   const activeTokenInfo = useMemo(() => {
-    const mint = scannedPayment?.splToken ?? selectedMintOverride;
-    const owned = tokens.find((t) => t.mintAddress === mint);
+    const owned = sortedTokens.find((t) => t.mintAddress === activeMint);
     if (owned) {
       return {
         symbol: owned.symbol,
@@ -185,83 +234,93 @@ export function PayScreen() {
         mintAddress: owned.mintAddress,
         balance: owned.balance,
         usdPrice: owned.usdPrice,
+        isOwned: true,
       };
     }
-    const known = KNOWN_MINTS[mint];
-    const isNative = !mint || mint === NATIVE_SOL_MINT;
+    const known = KNOWN_MINTS[activeMint];
+    const isNative = !activeMint || activeMint === NATIVE_SOL_MINT;
     return {
-      symbol: isNative ? 'SOL' : (known?.symbol ?? `${mint.slice(0, 4).toUpperCase()}`),
+      symbol: isNative ? 'SOL' : (known?.symbol ?? activeMint.slice(0, 4).toUpperCase()),
       decimals: isNative ? 9 : known?.decimals,
       isNative,
-      mintAddress: isNative ? NATIVE_SOL_MINT : mint,
+      mintAddress: isNative ? NATIVE_SOL_MINT : activeMint,
       balance: 0,
-      usdPrice: 0,
+      usdPrice: isNative ? 0 : known?.symbol === 'USDC' || known?.symbol === 'USDT' ? 1 : 0,
+      isOwned: false,
     };
-  }, [scannedPayment, selectedMintOverride, tokens]);
+  }, [activeMint, sortedTokens]);
 
-  const effectiveAmount = parseFloat(scannedPayment?.amount ?? customAmount) || 0;
-  const canSubmit =
-    Boolean(scannedPayment) && effectiveAmount > 0 && !paying && walletSession.connected;
+  const recipientTrimmed = recipient.trim();
+  const recipientValid = isValidSolanaAddress(recipientTrimmed);
+  const numericAmount = parseFloat(amountInput) || 0;
+  const usdValue =
+    activeTokenInfo.symbol === 'USDC' || activeTokenInfo.symbol === 'USDT'
+      ? numericAmount
+      : numericAmount * activeTokenInfo.usdPrice;
+  const activeFiatRate = getActiveRatePerUsdc(rates, selectedCurrency);
+  const fiatValue = usdValue * activeFiatRate;
+  const insufficientBalance =
+    walletSession.connected && activeTokenInfo.isOwned && numericAmount > activeTokenInfo.balance;
+
+  const canPay =
+    walletSession.connected &&
+    recipientValid &&
+    numericAmount > 0 &&
+    !insufficientBalance &&
+    !paying;
+
+  const handleSetMax = () => {
+    if (!activeTokenInfo.isOwned) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    const maxVal = activeTokenInfo.isNative
+      ? Math.max(activeTokenInfo.balance - 0.001, 0)
+      : activeTokenInfo.balance;
+    setAmountInput(
+      maxVal > 0 ? String(Number(maxVal.toFixed(Math.min(activeTokenInfo.decimals ?? 6, 6)))) : '0'
+    );
+  };
 
   const handlePayNow = async () => {
-    if (!scannedPayment) return;
+    Keyboard.dismiss();
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
 
     if (!walletSession.connected) {
-      navigation.navigate('Wallet');
+      connectRealWallet();
       return;
     }
-
-    if (effectiveAmount <= 0) {
-      Alert.alert('Invalid Amount', 'Enter a valid payment amount greater than zero.');
-      return;
-    }
-
-    const ownedToken = tokens.find((t) => t.mintAddress === activeTokenInfo.mintAddress);
-    if (ownedToken && effectiveAmount > ownedToken.balance) {
-      Alert.alert(
-        'Insufficient Balance',
-        `You have ${formatTokenQty(ownedToken.balance)} ${ownedToken.symbol} available, but this payment requires ${formatTokenQty(effectiveAmount)} ${ownedToken.symbol}.`
-      );
-      return;
-    }
+    if (!canPay) return;
 
     setPaying(true);
     try {
       const splMint = activeTokenInfo.isNative ? undefined : activeTokenInfo.mintAddress;
       const result = await signAndSendTransfer({
         cluster: settings.cluster,
-        recipientBase58: scannedPayment.recipient,
-        uiAmount: effectiveAmount,
+        recipientBase58: recipientTrimmed,
+        uiAmount: numericAmount,
         splMint,
         decimals: activeTokenInfo.decimals,
-        referenceBase58: scannedPayment.reference,
-        memo: scannedPayment.memo || scannedPayment.message,
+        referenceBase58: referenceKey || undefined,
+        memo: memoInput.trim() || undefined,
         authToken: walletSession.authToken || undefined,
         customRpcUrl: settings.customRpcUrl,
       });
 
       if (result.success) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        const usdEstimate =
-          activeTokenInfo.symbol === 'USDC' || activeTokenInfo.symbol === 'USDT'
-            ? effectiveAmount
-            : effectiveAmount * activeTokenInfo.usdPrice;
-
         const paymentRecord: Payment = {
-          id: `tx_${Date.now()}`,
-          referenceKey: scannedPayment.reference || result.signature,
+          id: `pay_${Date.now()}`,
+          referenceKey: referenceKey || result.signature,
           direction: 'sent',
-          merchantName: scannedPayment.label || shortenAddress(scannedPayment.recipient, 6),
-          merchantAddress: scannedPayment.recipient,
-          fiatAmount: usdEstimate,
-          fiatCurrency: FIAT_CURRENCIES[0],
-          exchangeRatePerUsdc: 1,
+          merchantName: merchantLabel || shortenAddress(recipientTrimmed, 6),
+          merchantAddress: recipientTrimmed,
+          fiatAmount: fiatValue > 0 ? Number(fiatValue.toFixed(2)) : usdValue,
+          fiatCurrency: fiatValue > 0 ? selectedCurrency : FIAT_CURRENCIES[0],
+          exchangeRatePerUsdc: activeFiatRate,
           tokenSymbol: activeTokenInfo.symbol,
           mintAddress: splMint,
-          tokenAmount: effectiveAmount,
-          totalUsdcAmount: usdEstimate,
-          note: scannedPayment.message || scannedPayment.memo || '',
+          tokenAmount: numericAmount,
+          totalUsdcAmount: usdValue,
+          note: memoInput.trim(),
           status: 'paid',
           txSignature: result.signature,
           cluster: settings.cluster,
@@ -269,8 +328,7 @@ export function PayScreen() {
         };
 
         addPayment(paymentRecord);
-        setScannedPayment(null);
-        setCustomAmount('');
+        clearForm();
         setReceiptPayment(paymentRecord);
         refreshTokens();
         refreshOnChainActivity();
@@ -285,285 +343,355 @@ export function PayScreen() {
     }
   };
 
-  const handleCopyMint = async (token: WalletToken) => {
-    await Clipboard.setStringAsync(token.mintAddress);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setCopiedMint(token.mintAddress);
-    setTimeout(() => setCopiedMint(null), 1600);
-  };
-
   return (
-    <ScrollView
+    <KeyboardAvoidingView
       style={styles.root}
-      contentContainerStyle={styles.content}
-      showsVerticalScrollIndicator={false}
-      refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.accent} />
-      }
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      {scannedPayment ? (
-        <View style={styles.resultCard}>
-          <View style={styles.resultHeader}>
-            <Text style={styles.resultTitle}>Review Payment</Text>
+      <ScrollView
+        style={styles.root}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={Colors.emerald}
+            colors={[Colors.emerald]}
+          />
+        }
+      >
+        {/* Top Instant Actions Bar (Clean, compact — NO giant wireframe scan box!) */}
+        <View style={styles.quickActionRow}>
+          <Pressable
+            onPress={openScanner}
+            style={({ pressed }) => [{ flex: 1 }, pressed && { opacity: 0.85 }]}
+          >
+            <LinearGradient
+              colors={[...Gradients.accent]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
+              style={styles.scanPillBtn}
+            >
+              <ScanIcon size={19} color={Colors.textOnAccent} />
+              <Text style={styles.scanPillText}>Scan QR Code</Text>
+            </LinearGradient>
+          </Pressable>
+
+          <Pressable
+            onPress={handlePaste}
+            style={({ pressed }) => [styles.pastePillBtn, pressed && { opacity: 0.78 }]}
+          >
+            <CopyIcon size={17} color={Colors.emerald} />
+            <Text style={styles.pastePillText}>Paste</Text>
+          </Pressable>
+        </View>
+
+        {/* Recent Sent Recipients (only shown when real history exists) */}
+        {recentRecipients.length > 0 ? (
+          <View style={styles.recentBlock}>
+            <Text style={styles.blockLabel}>Recent Recipients</Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.recentStrip}
+            >
+              {recentRecipients.map((r) => (
+                <Pressable
+                  key={r.address}
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    setRecipient(r.address);
+                    setMerchantLabel(r.label);
+                    setLockedSplMint(null);
+                    setReferenceKey('');
+                  }}
+                  style={({ pressed }) => [styles.recentChip, pressed && { opacity: 0.75 }]}
+                >
+                  <View style={styles.recentAvatar}>
+                    <Text style={styles.recentAvatarText}>
+                      {r.label.slice(0, 2).toUpperCase()}
+                    </Text>
+                  </View>
+                  <Text style={styles.recentName} numberOfLines={1}>
+                    {r.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          </View>
+        ) : null}
+
+        {/* Unified Pay Card */}
+        <View style={styles.payCard}>
+          <View style={styles.cardHeader}>
+            <Text style={styles.cardTitle}>
+              {merchantLabel ? `Pay ${merchantLabel}` : 'Send Payment'}
+            </Text>
+            {recipient || amountInput ? (
+              <Pressable
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  clearForm();
+                }}
+                style={({ pressed }) => [pressed && { opacity: 0.6 }]}
+              >
+                <Text style={styles.clearText}>Reset</Text>
+              </Pressable>
+            ) : null}
+          </View>
+
+          {/* Recipient Input */}
+          <View style={styles.fieldGroup}>
+            <Text style={styles.fieldLabel}>Recipient Wallet</Text>
             <View
               style={[
-                styles.resultBadge,
-                {
-                  backgroundColor:
-                    settings.cluster === 'devnet' ? Colors.amberBg : Colors.greenBg,
-                },
+                styles.inputWrap,
+                recipientTrimmed.length > 0 && !recipientValid && styles.inputWrapError,
               ]}
             >
-              <Text
-                style={[
-                  styles.resultBadgeText,
-                  { color: settings.cluster === 'devnet' ? Colors.amber : Colors.green },
-                ]}
-              >
-                {settings.cluster === 'devnet' ? 'Devnet' : 'Solana Pay'}
-              </Text>
-            </View>
-          </View>
-
-          <View style={styles.resultDivider} />
-
-          {scannedPayment.label ? (
-            <View style={styles.resultRow}>
-              <Text style={styles.resultLabel}>Merchant</Text>
-              <Text style={styles.resultValue}>{scannedPayment.label}</Text>
-            </View>
-          ) : null}
-
-          <View style={styles.resultRow}>
-            <Text style={styles.resultLabel}>Recipient</Text>
-            <Text style={styles.resultMono}>{shortenAddress(scannedPayment.recipient, 6)}</Text>
-          </View>
-
-          {scannedPayment.amount ? (
-            <View style={styles.resultRow}>
-              <Text style={styles.resultLabel}>Amount</Text>
-              <Text style={styles.resultValueAccent}>
-                {scannedPayment.amount} {activeTokenInfo.symbol}
-              </Text>
-            </View>
-          ) : (
-            <View style={styles.editableGroup}>
-              <Text style={styles.resultLabel}>Amount ({activeTokenInfo.symbol})</Text>
               <TextInput
-                style={styles.amountInput}
-                value={customAmount}
-                onChangeText={(t) => setCustomAmount(t.replace(/[^0-9.]/g, ''))}
+                style={styles.recipientInput}
+                value={recipient}
+                onChangeText={(t) => {
+                  const parsed = parsePaymentInput(t);
+                  if (parsed && t.toLowerCase().startsWith('solana:')) {
+                    applyParsedPayment(parsed);
+                  } else {
+                    setRecipient(t);
+                    setReferenceKey('');
+                    setLockedSplMint(null);
+                  }
+                }}
+                placeholder="Solana address or solana:... link"
+                placeholderTextColor={Colors.textMuted}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              <Pressable
+                onPress={openScanner}
+                style={({ pressed }) => [styles.inlineIconBtn, pressed && { opacity: 0.65 }]}
+                hitSlop={6}
+              >
+                <ScanIcon size={17} color={Colors.emerald} />
+              </Pressable>
+            </View>
+            {recipientTrimmed.length > 0 && !recipientValid ? (
+              <Text style={styles.errorText}>Enter a valid Solana base58 address</Text>
+            ) : null}
+          </View>
+
+          {/* Asset Picker */}
+          <View style={styles.fieldGroup}>
+            <View style={styles.labelRow}>
+              <Text style={styles.fieldLabel}>
+                {lockedSplMint ? 'Requested Asset (Solana Pay)' : 'Pay With'}
+              </Text>
+              {activeTokenInfo.isOwned ? (
+                <Text style={styles.balHint}>
+                  Balance: {formatTokenQty(activeTokenInfo.balance)} {activeTokenInfo.symbol}
+                </Text>
+              ) : null}
+            </View>
+
+            {lockedSplMint ? (
+              <View style={styles.lockedAssetPill}>
+                <Text style={styles.lockedAssetText}>{activeTokenInfo.symbol}</Text>
+                <Text style={styles.lockedAssetMint}>
+                  {shortenAddress(lockedSplMint, 6)}
+                </Text>
+              </View>
+            ) : sortedTokens.length > 0 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.assetStrip}
+              >
+                {sortedTokens.map((t) => {
+                  const active = selectedMint === t.mintAddress;
+                  return (
+                    <Pressable
+                      key={t.mintAddress}
+                      onPress={() => {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                        setSelectedMint(t.mintAddress);
+                      }}
+                      style={({ pressed }) => [
+                        styles.assetChip,
+                        active && styles.assetChipActive,
+                        pressed && { opacity: 0.78 },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.assetSymbol,
+                          active && { color: Colors.textOnAccent },
+                        ]}
+                      >
+                        {t.symbol}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.assetBal,
+                          active && { color: Colors.onEmeraldSecondary },
+                        ]}
+                      >
+                        {formatTokenQty(t.balance)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            ) : (
+              <Text style={styles.connectHint}>
+                Connect your wallet below to select from your SOL & SPL balances.
+              </Text>
+            )}
+          </View>
+
+          {/* Amount Input */}
+          <View style={styles.fieldGroup}>
+            <View style={styles.labelRow}>
+              <Text style={styles.fieldLabel}>Amount ({activeTokenInfo.symbol})</Text>
+              {activeTokenInfo.isOwned && activeTokenInfo.balance > 0 ? (
+                <Pressable
+                  onPress={handleSetMax}
+                  style={({ pressed }) => [pressed && { opacity: 0.6 }]}
+                >
+                  <Text style={styles.maxLink}>MAX</Text>
+                </Pressable>
+              ) : null}
+            </View>
+
+            <View
+              style={[
+                styles.amountBox,
+                insufficientBalance && styles.inputWrapError,
+              ]}
+            >
+              <TextInput
+                style={styles.amountField}
+                value={amountInput}
+                onChangeText={(t) => setAmountInput(t.replace(/[^0-9.]/g, ''))}
                 placeholder="0.00"
                 placeholderTextColor={Colors.textMuted}
                 keyboardType="decimal-pad"
+                returnKeyType="done"
+                selectionColor={Colors.emerald}
               />
-              {!scannedPayment.splToken && tokens.length > 0 ? (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.tokenPickerRow}
-                >
-                  {tokens.map((t) => {
-                    const active = selectedMintOverride === t.mintAddress;
-                    return (
-                      <Pressable
-                        key={t.mintAddress}
-                        onPress={() => setSelectedMintOverride(t.mintAddress)}
-                        style={({ pressed }) => [
-                          styles.tokenChip,
-                          active && styles.tokenChipActive,
-                          pressed && { opacity: 0.75 },
-                        ]}
-                      >
-                        <Text style={[styles.tokenChipText, active && styles.tokenChipTextActive]}>
-                          {t.symbol} ({formatTokenQty(t.balance)})
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </ScrollView>
-              ) : null}
+              <Text style={styles.amountTokenTag}>{activeTokenInfo.symbol}</Text>
             </View>
-          )}
 
-          {scannedPayment.message ? (
-            <View style={styles.resultRow}>
-              <Text style={styles.resultLabel}>Note</Text>
-              <Text style={styles.resultValue} numberOfLines={2}>
-                {scannedPayment.message}
+            {insufficientBalance ? (
+              <Text style={styles.errorText}>
+                Insufficient {activeTokenInfo.symbol} balance
               </Text>
-            </View>
-          ) : null}
-
-          <View style={styles.resultRow}>
-            <Text style={styles.resultLabel}>Est. Network Fee</Text>
-            <Text style={styles.resultMuted}>~0.000005 SOL</Text>
+            ) : usdValue > 0 ? (
+              <Text style={styles.fiatPreview}>
+                ≈ ${usdValue.toFixed(2)} USD
+                {selectedCurrency.code !== 'USD'
+                  ? ` · ${formatFiatAmount(selectedCurrency, fiatValue)}`
+                  : ''}
+              </Text>
+            ) : null}
           </View>
 
+          {/* Optional Note */}
+          <View style={styles.fieldGroup}>
+            <Text style={styles.fieldLabel}>Note / Memo (optional)</Text>
+            <TextInput
+              style={styles.noteInput}
+              value={memoInput}
+              onChangeText={setMemoInput}
+              placeholder="What is this payment for?"
+              placeholderTextColor={Colors.textMuted}
+              maxLength={100}
+              returnKeyType="done"
+            />
+          </View>
+
+          {/* Summary */}
+          <View style={styles.summaryRowBox}>
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>Network</Text>
+              <Text
+                style={[
+                  styles.summaryVal,
+                  { color: settings.cluster === 'devnet' ? Colors.amber : Colors.emerald },
+                ]}
+              >
+                Solana {settings.cluster === 'devnet' ? 'Devnet' : 'Mainnet'}
+              </Text>
+            </View>
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>Estimated Network Fee</Text>
+              <Text style={styles.summaryVal}>~0.000005 SOL</Text>
+            </View>
+          </View>
+
+          {/* Action CTA */}
           {!walletSession.connected ? (
             <Pressable
-              onPress={() => navigation.navigate('Wallet')}
-              style={({ pressed }) => [pressed && { opacity: 0.85 }]}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                connectRealWallet();
+              }}
+              disabled={isConnecting}
+              style={({ pressed }) => [pressed && !isConnecting && { opacity: 0.88 }]}
             >
               <LinearGradient
                 colors={[...Gradients.accent]}
                 start={{ x: 0, y: 0 }}
                 end={{ x: 1, y: 0 }}
-                style={styles.payBtn}
+                style={styles.payCta}
               >
-                <Text style={styles.payBtnText}>Connect Wallet to Pay</Text>
+                {isConnecting ? (
+                  <ActivityIndicator color={Colors.textOnAccent} />
+                ) : (
+                  <Text style={styles.payCtaText}>Connect Wallet to Pay</Text>
+                )}
               </LinearGradient>
             </Pressable>
           ) : (
             <Pressable
-              disabled={!canSubmit}
+              disabled={!canPay}
               onPress={handlePayNow}
-              style={({ pressed }) => [pressed && canSubmit && { opacity: 0.85 }]}
+              style={({ pressed }) => [pressed && canPay && { opacity: 0.88 }]}
             >
               <LinearGradient
-                colors={canSubmit ? [...Gradients.accent] : [Colors.bgCardLight, Colors.bgCardLight]}
+                colors={canPay ? [...Gradients.accent] : [Colors.bgCardLight, Colors.bgCardLight]}
                 start={{ x: 0, y: 0 }}
                 end={{ x: 1, y: 0 }}
-                style={styles.payBtn}
+                style={styles.payCta}
               >
                 {paying ? (
-                  <View style={styles.payingRow}>
-                    <ActivityIndicator color="#FFFFFF" size="small" />
-                    <Text style={styles.payBtnText}>Confirming...</Text>
+                  <View style={styles.ctaInner}>
+                    <ActivityIndicator color={Colors.textOnAccent} size="small" />
+                    <Text style={styles.payCtaText}>Confirming on Solana...</Text>
                   </View>
                 ) : (
-                  <Text style={[styles.payBtnText, !canSubmit && { color: Colors.textMuted }]}>
-                    Pay {effectiveAmount > 0 ? `${formatTokenQty(effectiveAmount)} ${activeTokenInfo.symbol}` : 'Now'}
-                  </Text>
+                  <View style={styles.ctaInner}>
+                    <SendIcon
+                      size={17}
+                      color={canPay ? Colors.textOnAccent : Colors.textMuted}
+                    />
+                    <Text style={[styles.payCtaText, !canPay && { color: Colors.textMuted }]}>
+                      {numericAmount > 0
+                        ? `Pay ${formatTokenQty(numericAmount)} ${activeTokenInfo.symbol}`
+                        : 'Enter Recipient & Amount'}
+                    </Text>
+                  </View>
                 )}
               </LinearGradient>
             </Pressable>
           )}
-
-          <Pressable
-            style={({ pressed }) => [styles.scanAgainBtn, pressed && { opacity: 0.6 }]}
-            onPress={() => {
-              setScannedPayment(null);
-              setCustomAmount('');
-            }}
-          >
-            <Text style={styles.scanAgainText}>Cancel</Text>
-          </Pressable>
         </View>
-      ) : (
-        <View style={styles.scanCard}>
-          <Pressable
-            onPress={openScanner}
-            style={({ pressed }) => [pressed && { opacity: 0.9 }]}
-          >
-            <LinearGradient
-              colors={[Colors.bgCardLight, Colors.bgCard]}
-              style={styles.scanVisual}
-            >
-              <View style={styles.scanFrame}>
-                <View style={[styles.corner, styles.cTL]} />
-                <View style={[styles.corner, styles.cTR]} />
-                <View style={[styles.corner, styles.cBL]} />
-                <View style={[styles.corner, styles.cBR]} />
-                <View style={styles.scanIconCenter}>
-                  <ScanIcon size={32} color={Colors.accent} strokeWidth={1.8} />
-                </View>
-              </View>
-              <Text style={styles.scanLabel}>Tap to open camera</Text>
-            </LinearGradient>
-          </Pressable>
 
-          <View style={styles.scanFooter}>
-            <View style={styles.scanFooterText}>
-              <Text style={styles.scanTitle}>Scan & Pay</Text>
-              <Text style={styles.scanSub}>
-                Scan any Solana Pay QR code or recipient wallet address
-              </Text>
-            </View>
-            <Pressable
-              onPress={handlePasteLink}
-              style={({ pressed }) => [styles.pasteBtn, pressed && { opacity: 0.7 }]}
-            >
-              <CopyIcon size={14} color={Colors.accent} />
-              <Text style={styles.pasteBtnText}>Paste Link or Address</Text>
-            </Pressable>
-          </View>
-        </View>
-      )}
+        <View style={{ height: 30 }} />
+      </ScrollView>
 
-      {/* Wallet Status */}
-      <View style={styles.statusRow}>
-        <View
-          style={[
-            styles.statusDot,
-            { backgroundColor: walletSession.connected ? Colors.green : Colors.textMuted },
-          ]}
-        />
-        <Text style={styles.statusText}>
-          {walletSession.connected
-            ? `${walletSession.walletLabel || 'Wallet'} · ${readyCount} funded asset${readyCount === 1 ? '' : 's'}`
-            : 'No wallet connected'}
-        </Text>
-      </View>
-
-      {/* Token Balances */}
-      {tokens.length > 0 ? (
-        <View style={styles.tokenSection}>
-          <View style={styles.tokenHeader}>
-            <Text style={styles.tokenTitle}>Available Balances</Text>
-            <CoinGeckoAttribution isOnChainData />
-          </View>
-          {tokens.map((token) => {
-            const isCopied = copiedMint === token.mintAddress;
-            return (
-              <Pressable
-                key={token.mintAddress}
-                onPress={() => handleCopyMint(token)}
-                style={({ pressed }) => [styles.tokenRow, pressed && { opacity: 0.8 }]}
-              >
-                <TokenBadge symbol={token.symbol} logoUri={token.logoUri} size={40} />
-                <View style={styles.tokenInfo}>
-                  <View style={styles.nameRow}>
-                    <Text style={styles.tokenName}>{token.symbol}</Text>
-                    <SafetyPill status={token.safetyStatus} />
-                  </View>
-                  <Text style={styles.tokenSub}>
-                    {isCopied
-                      ? 'Mint address copied'
-                      : token.usdPrice > 0
-                        ? `$${token.usdPrice < 0.01 ? token.usdPrice.toFixed(6) : token.usdPrice.toFixed(2)}`
-                        : token.name}
-                  </Text>
-                </View>
-                <View style={styles.tokenVal}>
-                  <Text style={styles.tokenUsd}>${token.usdBalance.toFixed(2)}</Text>
-                  <View style={styles.qtyRow}>
-                    <Text style={styles.tokenQty}>{formatTokenQty(token.balance)}</Text>
-                    {isCopied ? <CheckIcon size={12} color={Colors.green} /> : null}
-                  </View>
-                </View>
-              </Pressable>
-            );
-          })}
-        </View>
-      ) : (
-        <View style={styles.emptyCard}>
-          <Text style={styles.emptyTitle}>Connect a Solana Wallet</Text>
-          <Text style={styles.emptySub}>
-            Link Phantom, Solflare, or another Mobile Wallet Adapter app to see live balances and pay QR requests.
-          </Text>
-          <Pressable
-            onPress={() => navigation.navigate('Wallet')}
-            style={({ pressed }) => [styles.emptyCta, pressed && { opacity: 0.85 }]}
-          >
-            <Text style={styles.emptyCtaText}>Go to Wallet</Text>
-          </Pressable>
-        </View>
-      )}
-
-      <View style={{ height: 32 }} />
-
-      {/* Camera Modal */}
+      {/* Fullscreen Camera Scanner Modal */}
       <Modal
         visible={scannerOpen}
         animationType="slide"
@@ -583,181 +711,245 @@ export function PayScreen() {
               <View style={[styles.camCorner, styles.camBL]} />
               <View style={[styles.camCorner, styles.camBR]} />
             </View>
-            <Text style={styles.cameraHint}>Align Solana Pay QR code within frame</Text>
+            <Text style={styles.cameraHint}>Point at any Solana Pay QR code</Text>
           </View>
           <Pressable
-            style={({ pressed }) => [styles.closeBtn, pressed && { opacity: 0.75 }]}
+            style={({ pressed }) => [styles.closeCamBtn, pressed && { opacity: 0.75 }]}
             onPress={() => setScannerOpen(false)}
           >
-            <Text style={styles.closeBtnText}>Close</Text>
+            <CloseIcon size={18} color="#FFFFFF" />
+            <Text style={styles.closeCamText}>Close</Text>
           </Pressable>
         </View>
       </Modal>
 
       <ReceiptModal payment={receiptPayment} onClose={() => setReceiptPayment(null)} />
-    </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: Colors.bg },
-  content: { paddingHorizontal: 20, paddingTop: 12, gap: 18 },
+  content: { paddingHorizontal: 16, paddingTop: 10, gap: 16 },
 
-  scanCard: {
-    backgroundColor: Colors.bgCard,
-    borderRadius: 24,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: Colors.border,
-    ...Shadows.soft,
-  },
-  scanVisual: { height: 184, alignItems: 'center', justifyContent: 'center' },
-  scanFrame: {
-    width: 96,
-    height: 96,
-    position: 'relative',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  scanIconCenter: { opacity: 0.85 },
-  corner: { position: 'absolute', width: 22, height: 22, borderColor: Colors.accent },
-  cTL: { top: 0, left: 0, borderTopWidth: 2.5, borderLeftWidth: 2.5, borderTopLeftRadius: 6 },
-  cTR: { top: 0, right: 0, borderTopWidth: 2.5, borderRightWidth: 2.5, borderTopRightRadius: 6 },
-  cBL: { bottom: 0, left: 0, borderBottomWidth: 2.5, borderLeftWidth: 2.5, borderBottomLeftRadius: 6 },
-  cBR: { bottom: 0, right: 0, borderBottomWidth: 2.5, borderRightWidth: 2.5, borderBottomRightRadius: 6 },
-  scanLabel: { fontFamily: Fonts.medium, fontSize: 13, color: Colors.textSecondary, marginTop: 14 },
-  scanFooter: { padding: 18, gap: 12 },
-  scanFooterText: { gap: 3 },
-  scanTitle: { fontFamily: Fonts.bold, fontSize: 18, color: Colors.textPrimary },
-  scanSub: { fontFamily: Fonts.regular, fontSize: 13, color: Colors.textSecondary },
-  pasteBtn: {
+  quickActionRow: { flexDirection: 'row', gap: 10 },
+  scanPillBtn: {
+    height: 50,
+    borderRadius: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    height: 42,
-    borderRadius: 12,
-    backgroundColor: Colors.accentBg,
+    ...Shadows.glow,
   },
-  pasteBtnText: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.accent },
-
-  resultCard: {
+  scanPillText: { fontFamily: Fonts.bold, fontSize: 15, color: Colors.textOnAccent },
+  pastePillBtn: {
+    width: 106,
+    height: 50,
+    borderRadius: 16,
     backgroundColor: Colors.bgCard,
-    borderRadius: 24,
-    padding: 22,
-    gap: 12,
+    borderWidth: 1,
+    borderColor: Colors.borderLight,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  pastePillText: { fontFamily: Fonts.semiBold, fontSize: 14, color: Colors.textPrimary },
+
+  recentBlock: { gap: 8 },
+  blockLabel: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.textMuted, paddingHorizontal: 2 },
+  recentStrip: { gap: 10 },
+  recentChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: Colors.bgCard,
+    borderRadius: 999,
     borderWidth: 1,
     borderColor: Colors.border,
-    ...Shadows.medium,
+    paddingLeft: 6,
+    paddingRight: 14,
+    paddingVertical: 6,
+    maxWidth: 160,
   },
-  resultHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  resultTitle: { fontFamily: Fonts.bold, fontSize: 19, color: Colors.textPrimary },
-  resultBadge: { borderRadius: 8, paddingHorizontal: 10, paddingVertical: 4 },
-  resultBadgeText: { fontFamily: Fonts.semiBold, fontSize: 11 },
-  resultDivider: { height: 1, backgroundColor: Colors.border },
-  resultRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 3, gap: 12 },
-  resultLabel: { fontFamily: Fonts.regular, fontSize: 13, color: Colors.textMuted },
-  resultValue: { fontFamily: Fonts.semiBold, fontSize: 14, color: Colors.textPrimary, flexShrink: 1, textAlign: 'right' },
-  resultMono: { fontFamily: Fonts.mono, fontSize: 13, color: Colors.textPrimary },
-  resultMuted: { fontFamily: Fonts.medium, fontSize: 13, color: Colors.textSecondary },
-  resultValueAccent: { fontFamily: Fonts.bold, fontSize: 16, color: Colors.accent },
-  editableGroup: { gap: 8, paddingVertical: 4 },
-  amountInput: {
-    height: 48,
+  recentAvatar: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: Colors.emeraldBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  recentAvatarText: { fontFamily: Fonts.bold, fontSize: 11, color: Colors.emerald },
+  recentName: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.textPrimary, flexShrink: 1 },
+
+  payCard: {
+    backgroundColor: Colors.bgCard,
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    padding: 20,
+    gap: 16,
+    ...Shadows.soft,
+  },
+  cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  cardTitle: { fontFamily: Fonts.bold, fontSize: 18, color: Colors.textPrimary },
+  clearText: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.emerald },
+
+  fieldGroup: { gap: 7 },
+  labelRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  fieldLabel: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.textSecondary },
+  balHint: { fontFamily: Fonts.medium, fontSize: 12, color: Colors.textMuted },
+  maxLink: {
+    fontFamily: Fonts.bold,
+    fontSize: 11,
+    color: Colors.emerald,
+    backgroundColor: Colors.emeraldBg,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+
+  inputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 50,
+    borderRadius: 14,
+    backgroundColor: Colors.bgInput,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingLeft: 14,
+    paddingRight: 8,
+    gap: 8,
+  },
+  inputWrapError: { borderColor: Colors.red },
+  recipientInput: {
+    flex: 1,
+    fontFamily: Fonts.mono,
+    fontSize: 12,
+    color: Colors.textPrimary,
+  },
+  inlineIconBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: Colors.emeraldBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  errorText: { fontFamily: Fonts.medium, fontSize: 12, color: Colors.red },
+
+  assetStrip: { gap: 8 },
+  assetChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 14,
+    backgroundColor: Colors.bgCardLight,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    gap: 2,
+  },
+  assetChipActive: { backgroundColor: Colors.emerald, borderColor: Colors.emerald },
+  assetSymbol: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.textPrimary },
+  assetBal: { fontFamily: Fonts.regular, fontSize: 11, color: Colors.textMuted },
+  connectHint: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted },
+
+  lockedAssetPill: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: Colors.emeraldBg,
     borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  lockedAssetText: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.emerald },
+  lockedAssetMint: { fontFamily: Fonts.mono, fontSize: 11, color: Colors.textSecondary },
+
+  amountBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 60,
+    borderRadius: 16,
+    backgroundColor: Colors.bgInput,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: 16,
+    gap: 10,
+  },
+  amountField: {
+    flex: 1,
+    fontFamily: Fonts.extraBold,
+    fontSize: 28,
+    color: Colors.textPrimary,
+    padding: 0,
+  },
+  amountTokenTag: {
+    fontFamily: Fonts.bold,
+    fontSize: 14,
+    color: Colors.emerald,
+    backgroundColor: Colors.emeraldBg,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
+  },
+  fiatPreview: { fontFamily: Fonts.medium, fontSize: 12, color: Colors.textSecondary },
+
+  noteInput: {
+    height: 46,
+    borderRadius: 14,
     backgroundColor: Colors.bgInput,
     borderWidth: 1,
     borderColor: Colors.border,
     paddingHorizontal: 14,
-    fontFamily: Fonts.bold,
-    fontSize: 18,
+    fontFamily: Fonts.regular,
+    fontSize: 14,
     color: Colors.textPrimary,
   },
-  tokenPickerRow: { gap: 8 },
-  tokenChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
+
+  summaryRowBox: {
     backgroundColor: Colors.bgCardLight,
-    borderWidth: 1,
-    borderColor: Colors.border,
+    borderRadius: 14,
+    padding: 13,
+    gap: 7,
   },
-  tokenChipActive: { backgroundColor: Colors.accent, borderColor: Colors.accent },
-  tokenChipText: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.textSecondary },
-  tokenChipTextActive: { color: '#FFFFFF' },
-  payBtn: { height: 52, borderRadius: 16, alignItems: 'center', justifyContent: 'center', marginTop: 6 },
-  payingRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  payBtnText: { fontFamily: Fonts.bold, fontSize: 16, color: '#FFFFFF' },
-  scanAgainBtn: { alignItems: 'center', paddingVertical: 6 },
-  scanAgainText: { fontFamily: Fonts.medium, fontSize: 14, color: Colors.textSecondary },
+  summaryRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  summaryLabel: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textSecondary },
+  summaryVal: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.textPrimary },
 
-  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4 },
-  statusDot: { width: 7, height: 7, borderRadius: 4 },
-  statusText: { fontFamily: Fonts.medium, fontSize: 13, color: Colors.textSecondary },
-
-  tokenSection: { gap: 8 },
-  tokenHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
-  tokenTitle: { fontFamily: Fonts.bold, fontSize: 17, color: Colors.textPrimary },
-  tokenRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    backgroundColor: Colors.bgCard,
+  payCta: {
+    height: 54,
     borderRadius: 16,
-    borderWidth: 1,
-    borderColor: Colors.border,
-  },
-  tokenInfo: { flex: 1, gap: 2 },
-  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  tokenName: { fontFamily: Fonts.bold, fontSize: 15, color: Colors.textPrimary },
-  tokenSub: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted },
-  tokenVal: { alignItems: 'flex-end', gap: 2 },
-  tokenUsd: { fontFamily: Fonts.bold, fontSize: 15, color: Colors.textPrimary },
-  qtyRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  tokenQty: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted },
-
-  emptyCard: {
-    backgroundColor: Colors.bgCard,
-    borderRadius: 20,
-    padding: 26,
     alignItems: 'center',
-    gap: 10,
-    borderWidth: 1,
-    borderColor: Colors.border,
+    justifyContent: 'center',
   },
-  emptyTitle: { fontFamily: Fonts.bold, fontSize: 17, color: Colors.textPrimary },
-  emptySub: { fontFamily: Fonts.regular, fontSize: 13, color: Colors.textSecondary, textAlign: 'center', lineHeight: 20 },
-  emptyCta: {
-    marginTop: 6,
-    backgroundColor: Colors.accent,
-    paddingHorizontal: 20,
-    paddingVertical: 11,
-    borderRadius: 12,
-  },
-  emptyCtaText: { fontFamily: Fonts.bold, fontSize: 14, color: '#FFFFFF' },
+  ctaInner: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  payCtaText: { fontFamily: Fonts.bold, fontSize: 16, color: Colors.textOnAccent },
 
   cameraContainer: { flex: 1, backgroundColor: '#000' },
   camera: { flex: 1 },
   cameraOverlay: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
   cameraFrame: { width: 240, height: 240, position: 'relative' },
-  camCorner: { position: 'absolute', width: 40, height: 40, borderColor: '#FFFFFF' },
-  camTL: { top: 0, left: 0, borderTopWidth: 3, borderLeftWidth: 3, borderTopLeftRadius: 8 },
-  camTR: { top: 0, right: 0, borderTopWidth: 3, borderRightWidth: 3, borderTopRightRadius: 8 },
-  camBL: { bottom: 0, left: 0, borderBottomWidth: 3, borderLeftWidth: 3, borderBottomLeftRadius: 8 },
-  camBR: { bottom: 0, right: 0, borderBottomWidth: 3, borderRightWidth: 3, borderBottomRightRadius: 8 },
-  cameraHint: { fontFamily: Fonts.medium, fontSize: 15, color: 'rgba(255,255,255,0.8)', marginTop: 24 },
-  closeBtn: {
+  camCorner: { position: 'absolute', width: 40, height: 40, borderColor: Colors.emerald },
+  camTL: { top: 0, left: 0, borderTopWidth: 3.5, borderLeftWidth: 3.5, borderTopLeftRadius: 10 },
+  camTR: { top: 0, right: 0, borderTopWidth: 3.5, borderRightWidth: 3.5, borderTopRightRadius: 10 },
+  camBL: { bottom: 0, left: 0, borderBottomWidth: 3.5, borderLeftWidth: 3.5, borderBottomLeftRadius: 10 },
+  camBR: { bottom: 0, right: 0, borderBottomWidth: 3.5, borderRightWidth: 3.5, borderBottomRightRadius: 10 },
+  cameraHint: { fontFamily: Fonts.medium, fontSize: 15, color: '#FFFFFF', marginTop: 24 },
+  closeCamBtn: {
     position: 'absolute',
     bottom: 50,
     alignSelf: 'center',
-    backgroundColor: 'rgba(20,20,35,0.75)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(11,13,18,0.82)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.25)',
+    borderColor: 'rgba(255,255,255,0.22)',
     borderRadius: 24,
-    paddingHorizontal: 32,
-    paddingVertical: 14,
+    paddingHorizontal: 26,
+    paddingVertical: 13,
   },
-  closeBtnText: { fontFamily: Fonts.bold, fontSize: 16, color: '#FFFFFF' },
+  closeCamText: { fontFamily: Fonts.bold, fontSize: 15, color: '#FFFFFF' },
 });

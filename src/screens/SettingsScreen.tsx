@@ -9,17 +9,23 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { Colors, Gradients } from '../theme/colors';
 import { Fonts } from '../theme/typography';
 import { CoinGeckoAttribution } from '../components/CoinGeckoAttribution';
-import { CheckIcon, CopyIcon } from '../components/Icons';
+import { CheckIcon, CloseIcon, CopyIcon } from '../components/Icons';
 import { useAppStore } from '../store/useAppStore';
 import { isValidSolanaAddress, shortenAddress } from '../services/wallet';
 import * as api from '../services/api';
 
-export function SettingsScreen() {
+interface Props {
+  onClose?: () => void;
+}
+
+export function SettingsScreen({ onClose }: Props) {
+  const insets = useSafeAreaInsets();
   const walletSession = useAppStore((s) => s.walletSession);
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
@@ -83,284 +89,312 @@ export function SettingsScreen() {
     merchantAddrTrimmed.length > 0 && !isValidSolanaAddress(merchantAddrTrimmed);
 
   return (
-    <ScrollView
-      style={styles.root}
-      contentContainerStyle={styles.content}
-      showsVerticalScrollIndicator={false}
-      keyboardShouldPersistTaps="handled"
-    >
-      <Text style={styles.title}>Settings</Text>
-
-      {/* Wallet Connection */}
-      <View style={styles.card}>
-        <Text style={styles.heading}>Wallet</Text>
-        {walletSession.connected ? (
-          <>
-            <Pressable
-              onPress={handleCopyAddress}
-              style={({ pressed }) => [styles.walletBox, pressed && { opacity: 0.8 }]}
-            >
-              <View style={styles.walletBoxTop}>
-                <View style={styles.walletDotRow}>
-                  <View style={styles.walletDot} />
-                  <Text style={styles.walletName}>
-                    {walletSession.walletLabel || 'Solana Wallet'}
-                  </Text>
-                  {walletSession.hasSeekerGenesisToken ? (
-                    <View style={styles.seekerPill}>
-                      <Text style={styles.seekerPillText}>Seeker</Text>
-                    </View>
-                  ) : null}
-                </View>
-                {copiedAddr ? (
-                  <CheckIcon size={15} color={Colors.green} />
-                ) : (
-                  <CopyIcon size={15} color={Colors.greenDark} />
-                )}
-              </View>
-              <Text style={styles.walletAddr}>
-                {shortenAddress(walletSession.publicKeyBase58, 8)}
-              </Text>
-            </Pressable>
-
-            <View style={styles.row}>
-              <Pressable
-                style={({ pressed }) => [{ flex: 1 }, pressed && !isConnecting && { opacity: 0.85 }]}
-                onPress={handleConnect}
-                disabled={isConnecting}
-              >
-                <LinearGradient
-                  colors={[...Gradients.accent]}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 0 }}
-                  style={styles.gradientBtn}
-                >
-                  {isConnecting ? (
-                    <ActivityIndicator color="#FFFFFF" size="small" />
-                  ) : (
-                    <Text style={styles.gradientBtnText}>Reconnect</Text>
-                  )}
-                </LinearGradient>
-              </Pressable>
-              <Pressable
-                style={({ pressed }) => [styles.outlineBtn, pressed && { opacity: 0.7 }]}
-                onPress={() => {
-                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  disconnectWallet();
-                }}
-              >
-                <Text style={styles.outlineBtnText}>Disconnect</Text>
-              </Pressable>
-            </View>
-          </>
-        ) : (
+    <View style={[styles.root, { paddingTop: onClose ? insets.top + 8 : 0 }]}>
+      <View style={styles.header}>
+        <Text style={styles.title}>Settings</Text>
+        {onClose ? (
           <Pressable
-            onPress={handleConnect}
-            disabled={isConnecting}
-            style={({ pressed }) => [pressed && !isConnecting && { opacity: 0.88 }]}
+            onPress={onClose}
+            style={({ pressed }) => [styles.closeBtn, pressed && { opacity: 0.7 }]}
+            hitSlop={10}
           >
-            <LinearGradient
-              colors={[...Gradients.accent]}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 0 }}
-              style={styles.connectBtn}
-            >
-              {isConnecting ? (
-                <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <Text style={styles.gradientBtnText}>Connect Wallet</Text>
-              )}
-            </LinearGradient>
+            <CloseIcon size={18} color={Colors.textPrimary} />
           </Pressable>
-        )}
+        ) : null}
       </View>
 
-      {/* Merchant POS Profile */}
-      <View style={styles.card}>
-        <Text style={styles.heading}>Merchant POS</Text>
-
-        <View style={styles.inputGroup}>
-          <Text style={styles.label}>Business Name</Text>
-          <TextInput
-            style={styles.input}
-            value={merchantNameDraft}
-            onChangeText={(v) => {
-              setMerchantNameDraft(v);
-              updateSettings((s) => ({ ...s, merchantName: v }));
-            }}
-            placeholder="Your Business Name"
-            placeholderTextColor={Colors.textMuted}
-          />
-        </View>
-
-        <View style={styles.inputGroup}>
-          <View style={styles.labelRow}>
-            <Text style={styles.label}>Settlement Wallet Address</Text>
-            {walletSession.connected ? (
+      <ScrollView
+        style={styles.root}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* Wallet Connection */}
+        <View style={styles.card}>
+          <Text style={styles.heading}>Wallet</Text>
+          {walletSession.connected ? (
+            <>
               <Pressable
-                onPress={() => {
-                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  setMerchantWalletDraft(walletSession.publicKeyBase58);
-                  updateSettings((s) => ({
-                    ...s,
-                    merchantWalletAddress: walletSession.publicKeyBase58,
-                  }));
-                }}
-                style={({ pressed }) => [pressed && { opacity: 0.6 }]}
+                onPress={handleCopyAddress}
+                style={({ pressed }) => [styles.walletBox, pressed && { opacity: 0.8 }]}
               >
-                <Text style={styles.inlineLink}>Use Connected</Text>
-              </Pressable>
-            ) : null}
-          </View>
-          <TextInput
-            style={[
-              styles.input,
-              styles.monoInput,
-              merchantAddrInvalid && styles.inputError,
-            ]}
-            value={merchantWalletDraft}
-            onChangeText={(v) => {
-              setMerchantWalletDraft(v);
-              updateSettings((s) => ({ ...s, merchantWalletAddress: v.trim() }));
-            }}
-            placeholder="Defaults to connected wallet if empty"
-            placeholderTextColor={Colors.textMuted}
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
-          {merchantAddrInvalid ? (
-            <Text style={styles.errorHint}>Enter a valid Solana base58 wallet address</Text>
-          ) : null}
-        </View>
-      </View>
-
-      {/* Solana Network */}
-      <View style={styles.card}>
-        <Text style={styles.heading}>Solana Network</Text>
-        <View style={styles.row}>
-          {(['mainnet-beta', 'devnet'] as const).map((c) => {
-            const on = settings.cluster === c;
-            return (
-              <Pressable
-                key={c}
-                onPress={() => {
-                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  updateSettings((s) => ({ ...s, cluster: c }));
-                }}
-                style={({ pressed }) => [
-                  styles.clusterChip,
-                  on && (c === 'devnet' ? styles.clusterDevnetOn : styles.clusterMainnetOn),
-                  pressed && { opacity: 0.8 },
-                ]}
-              >
-                <Text style={[styles.clusterText, on && styles.clusterTextOn]}>
-                  {c === 'devnet' ? 'Devnet' : 'Mainnet'}
+                <View style={styles.walletBoxTop}>
+                  <View style={styles.walletDotRow}>
+                    <View style={styles.walletDot} />
+                    <Text style={styles.walletName}>
+                      {walletSession.walletLabel || 'Solana Wallet'}
+                    </Text>
+                    {walletSession.hasSeekerGenesisToken ? (
+                      <View style={styles.seekerPill}>
+                        <Text style={styles.seekerPillText}>Seeker</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  {copiedAddr ? (
+                    <CheckIcon size={15} color={Colors.emerald} />
+                  ) : (
+                    <CopyIcon size={15} color={Colors.emerald} />
+                  )}
+                </View>
+                <Text style={styles.walletAddr}>
+                  {shortenAddress(walletSession.publicKeyBase58, 8)}
                 </Text>
               </Pressable>
-            );
-          })}
+
+              <View style={styles.row}>
+                <Pressable
+                  style={({ pressed }) => [{ flex: 1 }, pressed && !isConnecting && { opacity: 0.85 }]}
+                  onPress={handleConnect}
+                  disabled={isConnecting}
+                >
+                  <LinearGradient
+                    colors={[...Gradients.accent]}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 0 }}
+                    style={styles.gradientBtn}
+                  >
+                    {isConnecting ? (
+                      <ActivityIndicator color={Colors.textOnAccent} size="small" />
+                    ) : (
+                      <Text style={styles.gradientBtnText}>Reconnect</Text>
+                    )}
+                  </LinearGradient>
+                </Pressable>
+                <Pressable
+                  style={({ pressed }) => [styles.outlineBtn, pressed && { opacity: 0.7 }]}
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    disconnectWallet();
+                  }}
+                >
+                  <Text style={styles.outlineBtnText}>Disconnect</Text>
+                </Pressable>
+              </View>
+            </>
+          ) : (
+            <Pressable
+              onPress={handleConnect}
+              disabled={isConnecting}
+              style={({ pressed }) => [pressed && !isConnecting && { opacity: 0.88 }]}
+            >
+              <LinearGradient
+                colors={[...Gradients.accent]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.connectBtn}
+              >
+                {isConnecting ? (
+                  <ActivityIndicator color={Colors.textOnAccent} />
+                ) : (
+                  <Text style={styles.gradientBtnText}>Connect Wallet</Text>
+                )}
+              </LinearGradient>
+            </Pressable>
+          )}
         </View>
 
-        <View style={styles.inputGroup}>
-          <Text style={styles.label}>Custom RPC URL (optional)</Text>
-          <TextInput
-            style={[styles.input, styles.monoInput]}
-            value={customRpcDraft}
-            onChangeText={(v) => {
-              setCustomRpcDraft(v);
-              updateSettings((s) => ({ ...s, customRpcUrl: v.trim() }));
-            }}
-            placeholder="https://mainnet.helius-rpc.com/?api-key=..."
-            placeholderTextColor={Colors.textMuted}
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-          />
-          <Text style={styles.helperText}>
-            Leave blank to use default public Solana RPC endpoints.
-          </Text>
+        {/* Merchant POS Profile */}
+        <View style={styles.card}>
+          <Text style={styles.heading}>Merchant POS</Text>
+
+          <View style={styles.inputGroup}>
+            <Text style={styles.label}>Business / Display Name</Text>
+            <TextInput
+              style={styles.input}
+              value={merchantNameDraft}
+              onChangeText={(v) => {
+                setMerchantNameDraft(v);
+                updateSettings((s) => ({ ...s, merchantName: v }));
+              }}
+              placeholder="Your Business Name"
+              placeholderTextColor={Colors.textMuted}
+            />
+          </View>
+
+          <View style={styles.inputGroup}>
+            <View style={styles.labelRow}>
+              <Text style={styles.label}>Settlement Wallet Address</Text>
+              {walletSession.connected ? (
+                <Pressable
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    setMerchantWalletDraft(walletSession.publicKeyBase58);
+                    updateSettings((s) => ({
+                      ...s,
+                      merchantWalletAddress: walletSession.publicKeyBase58,
+                    }));
+                  }}
+                  style={({ pressed }) => [pressed && { opacity: 0.6 }]}
+                >
+                  <Text style={styles.inlineLink}>Use Connected</Text>
+                </Pressable>
+              ) : null}
+            </View>
+            <TextInput
+              style={[
+                styles.input,
+                styles.monoInput,
+                merchantAddrInvalid && styles.inputError,
+              ]}
+              value={merchantWalletDraft}
+              onChangeText={(v) => {
+                setMerchantWalletDraft(v);
+                updateSettings((s) => ({ ...s, merchantWalletAddress: v.trim() }));
+              }}
+              placeholder="Defaults to connected wallet if empty"
+              placeholderTextColor={Colors.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            {merchantAddrInvalid ? (
+              <Text style={styles.errorHint}>Enter a valid Solana base58 wallet address</Text>
+            ) : null}
+          </View>
         </View>
-      </View>
 
-      {/* Optional Merchant Backend & Webhook */}
-      <View style={styles.card}>
-        <Text style={styles.heading}>Backend & Webhook (Optional)</Text>
+        {/* Solana Network */}
+        <View style={styles.card}>
+          <Text style={styles.heading}>Solana Network</Text>
+          <View style={styles.row}>
+            {(['mainnet-beta', 'devnet'] as const).map((c) => {
+              const on = settings.cluster === c;
+              return (
+                <Pressable
+                  key={c}
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    updateSettings((s) => ({ ...s, cluster: c }));
+                  }}
+                  style={({ pressed }) => [
+                    styles.clusterChip,
+                    on && (c === 'devnet' ? styles.clusterDevnetOn : styles.clusterMainnetOn),
+                    pressed && { opacity: 0.8 },
+                  ]}
+                >
+                  <Text style={[styles.clusterText, on && styles.clusterTextOn]}>
+                    {c === 'devnet' ? 'Devnet' : 'Mainnet'}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
 
-        <View style={styles.inputGroup}>
-          <Text style={styles.label}>Backend URL</Text>
-          <TextInput
-            style={styles.input}
-            value={backendUrlDraft}
-            onChangeText={(v) => {
-              setBackendUrlDraft(v);
-              updateSettings((s) => ({ ...s, backendBaseUrl: v.trim() }));
-            }}
-            placeholder="https://api.your-store.com"
-            placeholderTextColor={Colors.textMuted}
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-          />
+          <View style={styles.inputGroup}>
+            <Text style={styles.label}>Custom RPC URL (optional)</Text>
+            <TextInput
+              style={[styles.input, styles.monoInput]}
+              value={customRpcDraft}
+              onChangeText={(v) => {
+                setCustomRpcDraft(v);
+                updateSettings((s) => ({ ...s, customRpcUrl: v.trim() }));
+              }}
+              placeholder="https://mainnet.helius-rpc.com/?api-key=..."
+              placeholderTextColor={Colors.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+            />
+            <Text style={styles.helperText}>
+              Leave blank to use default public Solana RPC endpoints.
+            </Text>
+          </View>
         </View>
 
-        <Pressable
-          style={({ pressed }) => [styles.testBtn, pressed && { opacity: 0.72 }]}
-          onPress={handleTestBackend}
-        >
-          <Text style={styles.outlineBtnText}>
-            {backendTestResult || 'Test Backend Health'}
-          </Text>
-        </Pressable>
+        {/* Optional Backend & Webhook */}
+        <View style={styles.card}>
+          <Text style={styles.heading}>Backend & Webhook (Optional)</Text>
 
-        <View style={styles.inputGroup}>
-          <Text style={styles.label}>Webhook URL</Text>
-          <TextInput
-            style={styles.input}
-            value={webhookDraft}
-            onChangeText={(v) => {
-              setWebhookDraft(v);
-              updateSettings((s) => ({ ...s, defaultWebhookUrl: v.trim() }));
-            }}
-            placeholder="https://your-server.com/webhook"
-            placeholderTextColor={Colors.textMuted}
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-          />
+          <View style={styles.inputGroup}>
+            <Text style={styles.label}>Backend URL</Text>
+            <TextInput
+              style={styles.input}
+              value={backendUrlDraft}
+              onChangeText={(v) => {
+                setBackendUrlDraft(v);
+                updateSettings((s) => ({ ...s, backendBaseUrl: v.trim() }));
+              }}
+              placeholder="https://api.your-store.com"
+              placeholderTextColor={Colors.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+            />
+          </View>
+
+          <Pressable
+            style={({ pressed }) => [styles.testBtn, pressed && { opacity: 0.72 }]}
+            onPress={handleTestBackend}
+          >
+            <Text style={styles.outlineBtnText}>
+              {backendTestResult || 'Test Backend Health'}
+            </Text>
+          </Pressable>
+
+          <View style={styles.inputGroup}>
+            <Text style={styles.label}>Webhook URL</Text>
+            <TextInput
+              style={styles.input}
+              value={webhookDraft}
+              onChangeText={(v) => {
+                setWebhookDraft(v);
+                updateSettings((s) => ({ ...s, defaultWebhookUrl: v.trim() }));
+              }}
+              placeholder="https://your-server.com/webhook"
+              placeholderTextColor={Colors.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+            />
+          </View>
         </View>
-      </View>
 
-      {/* Data Attribution */}
-      <View style={styles.card}>
-        <Text style={styles.heading}>Data Sources</Text>
-        <View style={{ gap: 6 }}>
-          <CoinGeckoAttribution />
-          <CoinGeckoAttribution isOnChainData />
+        {/* Data Sources */}
+        <View style={styles.card}>
+          <Text style={styles.heading}>Data Sources</Text>
+          <View style={{ gap: 6 }}>
+            <CoinGeckoAttribution />
+            <CoinGeckoAttribution isOnChainData />
+          </View>
         </View>
-      </View>
 
-      <View style={{ height: 36 }} />
-    </ScrollView>
+        <View style={{ height: 36 }} />
+      </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: Colors.bg },
-  content: { paddingHorizontal: 20, paddingTop: 12, gap: 16 },
-  title: { fontFamily: Fonts.bold, fontSize: 26, color: Colors.textPrimary },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 18,
+    paddingBottom: 12,
+  },
+  title: { fontFamily: Fonts.bold, fontSize: 24, color: Colors.textPrimary },
+  closeBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: Colors.bgCardLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  content: { paddingHorizontal: 16, gap: 14 },
 
   card: {
     backgroundColor: Colors.bgCard,
     borderRadius: 22,
-    padding: 20,
+    padding: 18,
     gap: 14,
     borderWidth: 1,
     borderColor: Colors.border,
   },
-  heading: { fontFamily: Fonts.bold, fontSize: 17, color: Colors.textPrimary },
+  heading: { fontFamily: Fonts.bold, fontSize: 16, color: Colors.textPrimary },
 
   walletBox: {
-    backgroundColor: Colors.greenBg,
+    backgroundColor: Colors.emeraldBg,
     borderRadius: 14,
     padding: 14,
     gap: 6,
@@ -371,20 +405,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   walletDotRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  walletDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: Colors.green },
-  walletName: { fontFamily: Fonts.semiBold, fontSize: 15, color: Colors.greenDark },
+  walletDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: Colors.emerald },
+  walletName: { fontFamily: Fonts.semiBold, fontSize: 15, color: Colors.emerald },
   seekerPill: {
-    backgroundColor: Colors.green,
+    backgroundColor: Colors.emerald,
     borderRadius: 999,
     paddingHorizontal: 8,
     paddingVertical: 2,
   },
-  seekerPillText: { fontFamily: Fonts.bold, fontSize: 10, color: '#FFFFFF' },
-  walletAddr: { fontFamily: Fonts.mono, fontSize: 12, color: Colors.greenDark },
+  seekerPillText: { fontFamily: Fonts.bold, fontSize: 10, color: Colors.textOnAccent },
+  walletAddr: { fontFamily: Fonts.mono, fontSize: 12, color: Colors.textPrimary },
 
   row: { flexDirection: 'row', gap: 10 },
   gradientBtn: { height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  gradientBtnText: { fontFamily: Fonts.bold, fontSize: 15, color: '#FFFFFF' },
+  gradientBtnText: { fontFamily: Fonts.bold, fontSize: 15, color: Colors.textOnAccent },
   outlineBtn: {
     flex: 1,
     height: 44,
@@ -408,7 +442,7 @@ const styles = StyleSheet.create({
   inputGroup: { gap: 6 },
   labelRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   label: { fontFamily: Fonts.medium, fontSize: 13, color: Colors.textSecondary },
-  inlineLink: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.accent },
+  inlineLink: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.emerald },
   input: {
     height: 48,
     borderRadius: 14,
@@ -435,8 +469,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
   },
-  clusterMainnetOn: { backgroundColor: Colors.green, borderColor: Colors.green },
+  clusterMainnetOn: { backgroundColor: Colors.emerald, borderColor: Colors.emerald },
   clusterDevnetOn: { backgroundColor: Colors.amber, borderColor: Colors.amber },
   clusterText: { fontFamily: Fonts.semiBold, fontSize: 14, color: Colors.textSecondary },
-  clusterTextOn: { color: '#FFFFFF' },
+  clusterTextOn: { color: Colors.textOnAccent, fontFamily: Fonts.bold },
 });

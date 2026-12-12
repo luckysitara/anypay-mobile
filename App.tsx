@@ -1,11 +1,16 @@
 import './src/polyfills';
 
 import React, { useEffect } from 'react';
-import { View, Text, StyleSheet, StatusBar } from 'react-native';
-import { NavigationContainer, DefaultTheme } from '@react-navigation/native';
+import { View, Text, StyleSheet, StatusBar, Pressable, Modal } from 'react-native';
+import {
+  NavigationContainer,
+  DarkTheme,
+  createNavigationContainerRef,
+} from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFonts } from 'expo-font';
+import * as Haptics from 'expo-haptics';
 import {
   PlusJakartaSans_400Regular,
   PlusJakartaSans_500Medium,
@@ -24,73 +29,103 @@ import { Fonts } from './src/theme/typography';
 import { useAppStore } from './src/store/useAppStore';
 import { AnyPayLogo } from './src/components/AnyPayLogo';
 import {
+  HomeIcon,
   ScanIcon,
   ChargeIcon,
-  WalletIcon,
+  CalculatorIcon,
   ActivityIcon,
   SettingsIcon,
 } from './src/components/Icons';
+import { HomeScreen } from './src/screens/HomeScreen';
 import { PayScreen } from './src/screens/PayScreen';
 import { ChargeScreen } from './src/screens/ChargeScreen';
-import { WalletScreen } from './src/screens/WalletScreen';
+import { ConvertScreen } from './src/screens/ConvertScreen';
 import { ActivityScreen } from './src/screens/ActivityScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 
 SplashScreen.preventAutoHideAsync();
 
 export type RootTabParamList = {
+  Home: undefined;
   Pay: undefined;
   Charge: undefined;
-  Wallet: undefined;
+  Convert: undefined;
   Activity: undefined;
-  Settings: undefined;
 };
 
 const Tab = createBottomTabNavigator<RootTabParamList>();
+const navigationRef = createNavigationContainerRef<RootTabParamList>();
 
 const AppTheme = {
-  ...DefaultTheme,
+  ...DarkTheme,
   colors: {
-    ...DefaultTheme.colors,
+    ...DarkTheme.colors,
     background: Colors.bg,
-    card: Colors.bg,
+    card: Colors.bgCard,
     border: Colors.border,
     text: Colors.textPrimary,
+    primary: Colors.emerald,
   },
 };
 
 function TopBar() {
   const insets = useSafeAreaInsets();
   const cluster = useAppStore((s) => s.settings.cluster);
+  const merchantName = useAppStore((s) => s.settings.merchantName);
+  const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const isDevnet = cluster === 'devnet';
 
   return (
     <View style={[styles.topBar, { paddingTop: insets.top + 8 }]}>
       <View style={styles.brandRow}>
-        <AnyPayLogo size={36} />
-        <Text style={styles.brandName}>AnyPay</Text>
+        <AnyPayLogo size={34} />
+        <View>
+          <Text style={styles.greeting} numberOfLines={1}>
+            Hi, {merchantName.trim() || 'AnyPay'}
+          </Text>
+          <View style={styles.clusterRow}>
+            <View
+              style={[
+                styles.liveDot,
+                { backgroundColor: isDevnet ? Colors.amber : Colors.emerald },
+              ]}
+            />
+            <Text
+              style={[
+                styles.clusterLabel,
+                { color: isDevnet ? Colors.amber : Colors.textMuted },
+              ]}
+            >
+              {isDevnet ? 'Solana Devnet' : 'Solana Mainnet'}
+            </Text>
+          </View>
+        </View>
       </View>
 
-      <View
-        style={[
-          styles.networkPill,
-          isDevnet ? styles.networkPillDevnet : styles.networkPillMainnet,
-        ]}
-      >
-        <View
-          style={[
-            styles.liveDot,
-            { backgroundColor: isDevnet ? Colors.amber : Colors.green },
-          ]}
-        />
-        <Text
-          style={[
-            styles.networkLabel,
-            { color: isDevnet ? Colors.amber : Colors.greenDark },
-          ]}
+      <View style={styles.topActions}>
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            if (navigationRef.isReady()) {
+              navigationRef.navigate('Pay');
+            }
+          }}
+          style={({ pressed }) => [styles.topIconBtn, pressed && { opacity: 0.7 }]}
+          hitSlop={6}
         >
-          {isDevnet ? 'Solana Devnet' : 'Solana Mainnet'}
-        </Text>
+          <ScanIcon size={19} color={Colors.textPrimary} />
+        </Pressable>
+
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            setSettingsOpen(true);
+          }}
+          style={({ pressed }) => [styles.topIconBtn, pressed && { opacity: 0.7 }]}
+          hitSlop={6}
+        >
+          <SettingsIcon size={19} color={Colors.textPrimary} />
+        </Pressable>
       </View>
     </View>
   );
@@ -98,29 +133,32 @@ function TopBar() {
 
 function renderTabIcon(routeName: keyof RootTabParamList, color: string) {
   switch (routeName) {
+    case 'Home':
+      return <HomeIcon size={21} color={color} />;
     case 'Pay':
       return <ScanIcon size={21} color={color} />;
     case 'Charge':
       return <ChargeIcon size={21} color={color} />;
-    case 'Wallet':
-      return <WalletIcon size={21} color={color} />;
+    case 'Convert':
+      return <CalculatorIcon size={21} color={color} />;
     case 'Activity':
       return <ActivityIcon size={21} color={color} />;
-    case 'Settings':
-      return <SettingsIcon size={21} color={color} />;
   }
 }
 
 function AppContent() {
   const insets = useSafeAreaInsets();
   const bottomPadding = Math.max(insets.bottom, 10);
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
+  const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
 
   return (
     <View style={styles.root}>
-      <StatusBar barStyle="dark-content" backgroundColor={Colors.bg} />
+      <StatusBar barStyle="light-content" backgroundColor={Colors.bg} />
       <TopBar />
-      <NavigationContainer theme={AppTheme}>
+      <NavigationContainer ref={navigationRef} theme={AppTheme}>
         <Tab.Navigator
+          initialRouteName="Home"
           screenOptions={({ route }) => ({
             headerShown: false,
             tabBarStyle: [
@@ -130,19 +168,27 @@ function AppContent() {
                 paddingBottom: bottomPadding,
               },
             ],
-            tabBarActiveTintColor: Colors.accent,
+            tabBarActiveTintColor: Colors.emerald,
             tabBarInactiveTintColor: Colors.textMuted,
             tabBarLabelStyle: styles.tabLabel,
             tabBarIcon: ({ color }) => renderTabIcon(route.name, color),
           })}
         >
+          <Tab.Screen name="Home" component={HomeScreen} />
           <Tab.Screen name="Pay" component={PayScreen} />
           <Tab.Screen name="Charge" component={ChargeScreen} />
-          <Tab.Screen name="Wallet" component={WalletScreen} />
+          <Tab.Screen name="Convert" component={ConvertScreen} />
           <Tab.Screen name="Activity" component={ActivityScreen} />
-          <Tab.Screen name="Settings" component={SettingsScreen} />
         </Tab.Navigator>
       </NavigationContainer>
+
+      <Modal
+        visible={settingsOpen}
+        animationType="slide"
+        onRequestClose={() => setSettingsOpen(false)}
+      >
+        <SettingsScreen onClose={() => setSettingsOpen(false)} />
+      </Modal>
     </View>
   );
 }
@@ -180,7 +226,7 @@ const styles = StyleSheet.create({
   },
   topBar: {
     backgroundColor: Colors.bg,
-    paddingHorizontal: 20,
+    paddingHorizontal: 16,
     paddingBottom: 10,
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -190,38 +236,43 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    flex: 1,
   },
-  brandName: {
+  greeting: {
     fontFamily: Fonts.bold,
-    fontSize: 21,
+    fontSize: 16,
     color: Colors.textPrimary,
-    letterSpacing: -0.3,
+    letterSpacing: -0.2,
   },
-  networkPill: {
+  clusterRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
-    borderWidth: 1,
-  },
-  networkPillMainnet: {
-    backgroundColor: Colors.greenBg,
-    borderColor: 'rgba(0,168,119,0.22)',
-  },
-  networkPillDevnet: {
-    backgroundColor: Colors.amberBg,
-    borderColor: 'rgba(217,119,6,0.25)',
+    gap: 5,
+    marginTop: 1,
   },
   liveDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
-  networkLabel: {
-    fontFamily: Fonts.semiBold,
-    fontSize: 12,
+  clusterLabel: {
+    fontFamily: Fonts.medium,
+    fontSize: 11,
+  },
+  topActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  topIconBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: Colors.bgCard,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   tabBar: {
     backgroundColor: Colors.bgCard,

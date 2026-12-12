@@ -17,9 +17,6 @@ import { LinearGradient } from 'expo-linear-gradient';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import QRCode from 'react-native-qrcode-svg';
-import { useNavigation } from '@react-navigation/native';
-import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
-import type { RootTabParamList } from '../../App';
 import { Colors, Gradients, Shadows } from '../theme/colors';
 import { Fonts } from '../theme/typography';
 import { CoinGeckoAttribution } from '../components/CoinGeckoAttribution';
@@ -82,7 +79,6 @@ function buildSolanaPayUrl(params: {
 }
 
 export function ChargeScreen() {
-  const navigation = useNavigation<BottomTabNavigationProp<RootTabParamList>>();
   const selectedCurrency = useAppStore((s) => s.selectedCurrency);
   const amountInput = useAppStore((s) => s.amountInput);
   const settings = useAppStore((s) => s.settings);
@@ -95,6 +91,7 @@ export function ChargeScreen() {
   const setSelectedCurrency = useAppStore((s) => s.setSelectedCurrency);
   const setAmountInput = useAppStore((s) => s.setAmountInput);
   const setChargeNote = useAppStore((s) => s.setChargeNote);
+  const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const addPayment = useAppStore((s) => s.addPayment);
   const updatePayment = useAppStore((s) => s.updatePayment);
   const refreshTokens = useAppStore((s) => s.refreshTokens);
@@ -135,7 +132,6 @@ export function ChargeScreen() {
     });
   }, [activeCharge]);
 
-  // Poll Solana RPC on-chain for confirmation via Solana Pay reference key
   useEffect(() => {
     if (!activeCharge || activeCharge.status === 'paid' || activeCharge.status === 'expired') {
       return;
@@ -203,10 +199,10 @@ export function ChargeScreen() {
     if (!recipientAddress || !isValidSolanaAddress(recipientAddress)) {
       Alert.alert(
         'Merchant Wallet Required',
-        'Connect your wallet or enter a valid Settlement Wallet Address in Settings before creating a charge.',
+        'Connect your wallet on Home or enter a Settlement Wallet Address in Settings before creating a charge.',
         [
           { text: 'Cancel', style: 'cancel' },
-          { text: 'Open Settings', onPress: () => navigation.navigate('Settings') },
+          { text: 'Open Settings', onPress: () => setSettingsOpen(true) },
         ]
       );
       return;
@@ -258,7 +254,7 @@ export function ChargeScreen() {
           webhookUrl: settings.defaultWebhookUrl.trim() || undefined,
         })
         .catch(() => {
-          // On-chain Solana Pay polling continues independently
+          // On-chain polling continues independently
         });
     }
   };
@@ -308,7 +304,7 @@ export function ChargeScreen() {
 
           {isPaid ? (
             <View style={styles.confirmedCircle}>
-              <CheckIcon size={44} color={Colors.green} strokeWidth={3} />
+              <CheckIcon size={44} color={Colors.emerald} strokeWidth={3} />
             </View>
           ) : (
             <View style={styles.qrFrame}>
@@ -316,7 +312,7 @@ export function ChargeScreen() {
                 value={activeSolanaPayUrl}
                 size={204}
                 backgroundColor="#FFFFFF"
-                color="#1A1A2E"
+                color="#0B0D12"
               />
             </View>
           )}
@@ -333,7 +329,7 @@ export function ChargeScreen() {
           <View style={styles.watcherRow}>
             {!isPaid && !isExpired ? (
               <>
-                <ActivityIndicator size="small" color={Colors.accent} />
+                <ActivityIndicator size="small" color={Colors.emerald} />
                 <Text style={styles.watcherText}>
                   {activeCharge.status === 'confirming'
                     ? 'Confirming transaction on Solana...'
@@ -341,7 +337,7 @@ export function ChargeScreen() {
                 </Text>
               </>
             ) : isPaid ? (
-              <Text style={[styles.watcherText, { color: Colors.green }]}>
+              <Text style={[styles.watcherText, { color: Colors.emerald }]}>
                 Settled on-chain · Verified via Solana Pay
               </Text>
             ) : (
@@ -359,7 +355,7 @@ export function ChargeScreen() {
               onPress={() => setReceiptPayment(activeCharge)}
             >
               <LinearGradient
-                colors={[...Gradients.greenAccent]}
+                colors={[...Gradients.accent]}
                 start={{ x: 0, y: 0 }}
                 end={{ x: 1, y: 0 }}
                 style={styles.gradientBtn}
@@ -374,7 +370,7 @@ export function ChargeScreen() {
                 onPress={handleCopyLink}
               >
                 {copiedLink ? (
-                  <CheckIcon size={17} color={Colors.green} />
+                  <CheckIcon size={17} color={Colors.emerald} />
                 ) : (
                   <CopyIcon size={17} color={Colors.textPrimary} />
                 )}
@@ -390,7 +386,7 @@ export function ChargeScreen() {
                   end={{ x: 1, y: 0 }}
                   style={styles.gradientBtn}
                 >
-                  <ShareIcon size={16} color="#FFFFFF" />
+                  <ShareIcon size={16} color={Colors.textOnAccent} />
                   <Text style={styles.gradientBtnText}>Share Link</Text>
                 </LinearGradient>
               </Pressable>
@@ -454,10 +450,7 @@ export function ChargeScreen() {
         </ScrollView>
 
         {/* Native Decimal Amount Card */}
-        <Pressable
-          style={styles.amountCard}
-          onPress={() => inputRef.current?.focus()}
-        >
+        <Pressable style={styles.amountCard} onPress={() => inputRef.current?.focus()}>
           <View style={styles.amountHeaderRow}>
             <Text style={styles.toLabel} numberOfLines={1}>
               {settings.merchantName.trim() || 'My Store'}
@@ -489,7 +482,7 @@ export function ChargeScreen() {
               keyboardType="decimal-pad"
               returnKeyType="done"
               maxLength={11}
-              selectionColor={Colors.accent}
+              selectionColor={Colors.emerald}
             />
           </View>
 
@@ -532,7 +525,7 @@ export function ChargeScreen() {
           </ScrollView>
         </View>
 
-        {/* Optional Tip Selector */}
+        {/* Optional Tip Selector (Emerald active state — NO black buttons!) */}
         <View style={styles.sectionBlock}>
           <View style={styles.blockHeader}>
             <Text style={styles.blockLabel}>Add Tip</Text>
@@ -578,7 +571,7 @@ export function ChargeScreen() {
           returnKeyType="done"
         />
 
-        {/* Live Total Breakdown (shown when tip is added) */}
+        {/* Breakdown when tip is added */}
         {tipPercent > 0 && subtotalFiat > 0 ? (
           <View style={styles.breakdownCard}>
             <View style={styles.breakdownRow}>
@@ -639,8 +632,8 @@ export function ChargeScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: Colors.bg },
-  content: { paddingHorizontal: 20, paddingTop: 12, gap: 16 },
-  qrContent: { paddingHorizontal: 20, paddingTop: 16, gap: 16, alignItems: 'center' },
+  content: { paddingHorizontal: 16, paddingTop: 10, gap: 16 },
+  qrContent: { paddingHorizontal: 16, paddingTop: 14, gap: 16, alignItems: 'center' },
 
   currencyStrip: { gap: 8 },
   currencyChip: {
@@ -651,9 +644,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
   },
-  currencyChipActive: { backgroundColor: Colors.accent, borderColor: Colors.accent },
+  currencyChipActive: { backgroundColor: Colors.emerald, borderColor: Colors.emerald },
   currencyText: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.textSecondary },
-  currencyTextActive: { color: '#FFFFFF' },
+  currencyTextActive: { color: Colors.textOnAccent },
 
   amountCard: {
     backgroundColor: Colors.bgCard,
@@ -671,7 +664,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   toLabel: { fontFamily: Fonts.medium, fontSize: 13, color: Colors.textMuted, flex: 1 },
-  clearLink: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.accent },
+  clearLink: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.emerald },
   amountRow: { flexDirection: 'row', alignItems: 'baseline' },
   symbol: { fontFamily: Fonts.extraBold, fontSize: 38, color: Colors.textPrimary, marginRight: 4 },
   amountInput: {
@@ -691,13 +684,13 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: Colors.border,
   },
-  usdcPillText: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.green },
+  usdcPillText: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.emerald },
   rateInline: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted },
 
   sectionBlock: { gap: 8 },
   blockHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   blockLabel: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.textSecondary },
-  tipPreview: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.green },
+  tipPreview: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.emerald },
   chipRow: { gap: 8 },
   presetChip: {
     paddingHorizontal: 16,
@@ -707,9 +700,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
   },
-  presetChipActive: { backgroundColor: Colors.accentBg, borderColor: Colors.accent },
+  presetChipActive: { backgroundColor: Colors.emeraldBg, borderColor: Colors.emerald },
   presetText: { fontFamily: Fonts.semiBold, fontSize: 14, color: Colors.textPrimary },
-  presetTextActive: { color: Colors.accent },
+  presetTextActive: { color: Colors.emerald },
 
   tipRow: { flexDirection: 'row', gap: 8 },
   tipChip: {
@@ -722,9 +715,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  tipChipActive: { backgroundColor: Colors.textPrimary, borderColor: Colors.textPrimary },
+  tipChipActive: { backgroundColor: Colors.emerald, borderColor: Colors.emerald },
   tipText: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.textSecondary },
-  tipTextActive: { color: '#FFFFFF' },
+  tipTextActive: { color: Colors.textOnAccent, fontFamily: Fonts.bold },
 
   noteInput: {
     height: 48,
@@ -751,7 +744,7 @@ const styles = StyleSheet.create({
   breakdownVal: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.textPrimary },
   breakdownDivider: { height: 1, backgroundColor: Colors.border },
   breakdownTotalLabel: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.textPrimary },
-  breakdownTotalVal: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.green },
+  breakdownTotalVal: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.emerald },
 
   chargeBtn: {
     height: 56,
@@ -760,7 +753,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   chargeBtnOff: { borderWidth: 1, borderColor: Colors.border },
-  chargeBtnText: { fontFamily: Fonts.bold, fontSize: 17, color: '#FFFFFF' },
+  chargeBtnText: { fontFamily: Fonts.bold, fontSize: 17, color: Colors.textOnAccent },
   footerRow: { paddingHorizontal: 2 },
 
   qrCard: {
@@ -780,22 +773,20 @@ const styles = StyleSheet.create({
     padding: 16,
     borderRadius: 18,
     backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: Colors.border,
     marginVertical: 6,
   },
   confirmedCircle: {
     width: 96,
     height: 96,
     borderRadius: 48,
-    backgroundColor: Colors.greenBg,
+    backgroundColor: Colors.emeraldBg,
     alignItems: 'center',
     justifyContent: 'center',
     marginVertical: 20,
   },
   qrAmountRow: { alignItems: 'center', gap: 3 },
   qrFiat: { fontFamily: Fonts.extraBold, fontSize: 30, color: Colors.textPrimary },
-  qrUsdc: { fontFamily: Fonts.bold, fontSize: 16, color: Colors.green },
+  qrUsdc: { fontFamily: Fonts.bold, fontSize: 16, color: Colors.emerald },
   qrNote: { fontFamily: Fonts.regular, fontSize: 14, color: Colors.textSecondary, textAlign: 'center' },
   watcherRow: {
     flexDirection: 'row',
@@ -818,7 +809,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  gradientBtnText: { fontFamily: Fonts.bold, fontSize: 15, color: '#FFFFFF' },
+  gradientBtnText: { fontFamily: Fonts.bold, fontSize: 15, color: Colors.textOnAccent },
   iconActionBtn: {
     width: 112,
     height: 50,

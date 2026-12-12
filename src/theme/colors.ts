@@ -1,48 +1,61 @@
 export const Colors = {
-  // Light backgrounds
-  bg: '#F5F5FA',
-  bgCard: '#FFFFFF',
-  bgCardLight: '#EFEFF7',
-  bgInput: '#F0F0F8',
-  bgElevated: '#FFFFFF',
+  // Obsidian dark surfaces (OPay-inspired)
+  bg: '#0B0D12',
+  bgCard: '#151821',
+  bgCardLight: '#1E2230',
+  bgInput: '#1C202D',
+  bgElevated: '#1A1E2B',
 
   // Borders
-  border: 'rgba(26,26,46,0.08)',
-  borderLight: 'rgba(26,26,46,0.14)',
+  border: 'rgba(255,255,255,0.07)',
+  borderLight: 'rgba(255,255,255,0.14)',
 
-  // Text on light surfaces
+  // Text on dark surfaces
   white: '#FFFFFF',
-  textPrimary: '#1A1A2E',
-  textSecondary: '#5A5A72',
-  textMuted: '#7E7E96',
-  textOnAccent: '#FFFFFF',
+  textPrimary: '#F7F8FC',
+  textSecondary: '#A4AAC0',
+  textMuted: '#6E758E',
+  textOnAccent: '#061510',
 
-  // Text & chrome on dark gradient cards (high contrast)
+  // Text & chrome on vibrant emerald / hero cards
+  onEmeraldPrimary: '#062016',
+  onEmeraldSecondary: 'rgba(6,32,22,0.78)',
+  onEmeraldPillBg: 'rgba(6,32,22,0.12)',
+  onEmeraldBorder: 'rgba(6,32,22,0.20)',
+
+  // Text on dark hero cards
   onDarkPrimary: '#FFFFFF',
   onDarkSecondary: 'rgba(255,255,255,0.82)',
-  onDarkMuted: 'rgba(255,255,255,0.68)',
-  onDarkPillBg: 'rgba(255,255,255,0.14)',
-  onDarkBorder: 'rgba(255,255,255,0.22)',
+  onDarkMuted: 'rgba(255,255,255,0.65)',
+  onDarkPillBg: 'rgba(255,255,255,0.12)',
+  onDarkBorder: 'rgba(255,255,255,0.20)',
 
-  // Gradient accent (indigo-violet)
-  accentStart: '#5B6CFF',
-  accentEnd: '#7C5CFF',
-  accent: '#5B6CFF',
-  accentBg: 'rgba(91,108,255,0.10)',
+  // Primary Brand Emerald (OPay + Solana Emerald)
+  emerald: '#16E08D',
+  emeraldDark: '#00B871',
+  emeraldBg: 'rgba(22,224,141,0.14)',
 
-  // Green / positive (WCAG AA on light & dark)
-  green: '#00A877',
-  greenBright: '#14F195',
-  greenBg: 'rgba(0,168,119,0.12)',
-  greenDark: '#008A62',
+  // Secondary Brand Accent (Solana Violet/Indigo)
+  accentStart: '#16E08D',
+  accentEnd: '#00C48C',
+  accent: '#16E08D',
+  accentBg: 'rgba(22,224,141,0.14)',
+  violet: '#8B5CF6',
+  violetBg: 'rgba(139,92,246,0.15)',
+
+  // Green / positive
+  green: '#16E08D',
+  greenBright: '#16E08D',
+  greenBg: 'rgba(22,224,141,0.14)',
+  greenDark: '#00B871',
 
   // Red / negative
-  red: '#E03E45',
-  redBg: 'rgba(224,62,69,0.10)',
+  red: '#FF5C6C',
+  redBg: 'rgba(255,92,108,0.14)',
 
   // Amber / warning / devnet
-  amber: '#D97706',
-  amberBg: 'rgba(217,119,6,0.12)',
+  amber: '#F59E0B',
+  amberBg: 'rgba(245,158,11,0.15)',
 
   // Solana brand
   solanaGreen: '#14F195',
@@ -61,32 +74,38 @@ export const Colors = {
 export type ColorKey = keyof typeof Colors;
 
 export const Gradients = {
-  accent: ['#5B6CFF', '#7C5CFF'] as const,
-  card: ['#FFFFFF', '#F8F8FF'] as const,
-  balanceCard: ['#4338CA', '#2E2578', '#1A1648'] as const,
-  greenAccent: ['#00A877', '#00B4D8'] as const,
+  // Vibrant OPay-style emerald balance card
+  emeraldCard: ['#22E89B', '#12CE82', '#09B370'] as const,
+  // Primary CTA button gradient (bright emerald)
+  accent: ['#1CE694', '#00C27A'] as const,
+  // Secondary violet/indigo gradient
+  violet: ['#7C5CFF', '#9945FF'] as const,
+  // Subtle dark card elevation
+  card: ['#191D29', '#131620'] as const,
+  balanceCard: ['#1A2836', '#141B29', '#101420'] as const,
+  greenAccent: ['#1CE694', '#00B894'] as const,
 } as const;
 
 export const Shadows = {
   soft: {
-    shadowColor: '#1A1A2E',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.22,
     shadowRadius: 10,
-    elevation: 2,
+    elevation: 3,
   },
   medium: {
-    shadowColor: '#4338CA',
+    shadowColor: '#000000',
     shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.12,
-    shadowRadius: 18,
-    elevation: 5,
+    shadowOpacity: 0.32,
+    shadowRadius: 16,
+    elevation: 6,
   },
   glow: {
-    shadowColor: '#5B6CFF',
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.18,
-    shadowRadius: 20,
+    shadowColor: '#16E08D',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.22,
+    shadowRadius: 16,
     elevation: 6,
   },
 } as const;

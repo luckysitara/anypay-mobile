@@ -186,7 +186,7 @@ export function ReceiptModal({ payment, onClose }: Props) {
                 onPress={openExplorer}
                 style={({ pressed }) => [styles.primaryBtn, pressed && { opacity: 0.85 }]}
               >
-                <ExternalLinkIcon size={16} color="#FFFFFF" />
+                <ExternalLinkIcon size={16} color={Colors.textOnAccent} />
                 <Text style={styles.primaryBtnText}>View on Explorer</Text>
               </Pressable>
             ) : null}
@@ -207,7 +207,7 @@ export function ReceiptModal({ payment, onClose }: Props) {
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15,15,35,0.52)',
+    backgroundColor: 'rgba(0,0,0,0.72)',
     justifyContent: 'center',
     paddingHorizontal: 20,
   },
@@ -216,6 +216,8 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     padding: 22,
     gap: 14,
+    borderWidth: 1,
+    borderColor: Colors.borderLight,
     ...Shadows.medium,
   },
   header: {
@@ -319,7 +321,7 @@ const styles = StyleSheet.create({
   primaryBtnText: {
     fontFamily: Fonts.bold,
     fontSize: 15,
-    color: '#FFFFFF',
+    color: Colors.textOnAccent,
   },
   secondaryBtn: {
     height: 46,

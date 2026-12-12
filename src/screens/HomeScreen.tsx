@@ -1,0 +1,1426 @@
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import {
+  View,
+  Text,
+  ScrollView,
+  StyleSheet,
+  Pressable,
+  ActivityIndicator,
+  RefreshControl,
+  Alert,
+  Modal,
+  TextInput,
+  Share,
+  Linking,
+  KeyboardAvoidingView,
+  Platform,
+} from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import * as Clipboard from 'expo-clipboard';
+import * as Haptics from 'expo-haptics';
+import QRCode from 'react-native-qrcode-svg';
+import { useNavigation } from '@react-navigation/native';
+import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
+import type { RootTabParamList } from '../../App';
+import { Colors, Gradients, Shadows } from '../theme/colors';
+import { Fonts } from '../theme/typography';
+import { TokenBadge } from '../components/TokenBadge';
+import { ReceiptModal } from '../components/ReceiptModal';
+import { CoinGeckoAttribution } from '../components/CoinGeckoAttribution';
+import {
+  ActivityIcon,
+  ArrowDownLeftIcon,
+  ArrowUpRightIcon,
+  CalculatorIcon,
+  ChargeIcon,
+  CheckIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  CopyIcon,
+  ExternalLinkIcon,
+  EyeIcon,
+  EyeOffIcon,
+  GlobeIcon,
+  ScanIcon,
+  SendIcon,
+  SettingsIcon,
+  ShareIcon,
+  ShieldCheckIcon,
+  StoreIcon,
+} from '../components/Icons';
+import {
+  useAppStore,
+  getActiveRatePerUsdc,
+} from '../store/useAppStore';
+import {
+  isValidSolanaAddress,
+  shortenAddress,
+  signAndSendTransfer,
+} from '../services/wallet';
+import {
+  FIAT_CURRENCIES,
+  Payment,
+  WalletToken,
+  formatFiatAmount,
+  formatTokenQty,
+  getExplorerAddressUrl,
+} from '../types';
+
+export function HomeScreen() {
+  const navigation = useNavigation<BottomTabNavigationProp<RootTabParamList>>();
+  const walletSession = useAppStore((s) => s.walletSession);
+  const tokens = useAppStore((s) => s.customerTokens);
+  const payments = useAppStore((s) => s.payments);
+  const rates = useAppStore((s) => s.rates);
+  const marketPrices = useAppStore((s) => s.marketPrices);
+  const selectedCurrency = useAppStore((s) => s.selectedCurrency);
+  const settings = useAppStore((s) => s.settings);
+  const hideBalances = useAppStore((s) => s.hideBalances);
+  const isConnecting = useAppStore((s) => s.isConnectingWallet);
+  const isLoadingTokens = useAppStore((s) => s.isLoadingTokens);
+  const walletError = useAppStore((s) => s.walletError);
+
+  const clearWalletError = useAppStore((s) => s.clearWalletError);
+  const connectRealWallet = useAppStore((s) => s.connectRealWallet);
+  const toggleHideBalances = useAppStore((s) => s.toggleHideBalances);
+  const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
+  const refreshTokens = useAppStore((s) => s.refreshTokens);
+  const refreshRates = useAppStore((s) => s.refreshRates);
+  const refreshOnChainActivity = useAppStore((s) => s.refreshOnChainActivity);
+  const addPayment = useAppStore((s) => s.addPayment);
+
+  const [refreshing, setRefreshing] = useState(false);
+
+  // Send modal state
+  const [sendOpen, setSendOpen] = useState(false);
+  const [sendTokenMint, setSendTokenMint] = useState('');
+  const [recipientInput, setRecipientInput] = useState('');
+  const [sendAmountInput, setSendAmountInput] = useState('');
+  const [sendMemoInput, setSendMemoInput] = useState('');
+  const [sending, setSending] = useState(false);
+
+  // Receive modal state
+  const [receiveOpen, setReceiveOpen] = useState(false);
+  const [copiedReceive, setCopiedReceive] = useState(false);
+
+  // Receipt modal state
+  const [receiptPayment, setReceiptPayment] = useState<Payment | null>(null);
+
+  useEffect(() => {
+    if (walletSession.connected) {
+      refreshTokens();
+    }
+  }, [walletSession.connected, refreshTokens]);
+
+  useEffect(() => {
+    if (walletError) {
+      Alert.alert('Wallet Connection', walletError, [
+        { text: 'OK', onPress: clearWalletError },
+      ]);
+    }
+  }, [walletError, clearWalletError]);
+
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await Promise.all([refreshTokens(), refreshRates(), refreshOnChainActivity()]);
+    setRefreshing(false);
+  }, [refreshTokens, refreshRates, refreshOnChainActivity]);
+
+  const totalUsd = useMemo(() => tokens.reduce((s, t) => s + t.usdBalance, 0), [tokens]);
+  const activeFiatRate = getActiveRatePerUsdc(rates, selectedCurrency);
+  const totalFiat = totalUsd * activeFiatRate;
+
+  const sortedTokens = useMemo(
+    () => [...tokens].sort((a, b) => b.usdBalance - a.usdBalance || b.balance - a.balance),
+    [tokens]
+  );
+
+  const todaySalesUsd = useMemo(() => {
+    const startOfDay = new Date();
+    startOfDay.setHours(0, 0, 0, 0);
+    const cutoff = startOfDay.getTime();
+    return payments
+      .filter((p) => p.direction === 'received' && p.status === 'paid' && p.createdAtMillis >= cutoff)
+      .reduce((s, p) => s + p.totalUsdcAmount, 0);
+  }, [payments]);
+
+  const latestPayment = payments[0] ?? null;
+
+  const selectedSendToken = useMemo(() => {
+    if (sortedTokens.length === 0) return null;
+    return sortedTokens.find((t) => t.mintAddress === sendTokenMint) ?? sortedTokens[0];
+  }, [sortedTokens, sendTokenMint]);
+
+  const handleConnect = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    connectRealWallet();
+  };
+
+  const openSendModal = (token?: WalletToken) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    if (!walletSession.connected) {
+      handleConnect();
+      return;
+    }
+    const chosen = token ?? sortedTokens[0];
+    setSendTokenMint(chosen?.mintAddress ?? '');
+    setRecipientInput('');
+    setSendAmountInput('');
+    setSendMemoInput('');
+    setSendOpen(true);
+  };
+
+  const openReceiveModal = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    if (!walletSession.connected) {
+      handleConnect();
+      return;
+    }
+    setReceiveOpen(true);
+  };
+
+  const handleCopyAddress = async () => {
+    if (!walletSession.publicKeyBase58) return;
+    await Clipboard.setStringAsync(walletSession.publicKeyBase58);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setCopiedReceive(true);
+    setTimeout(() => setCopiedReceive(false), 1800);
+  };
+
+  const handleShareAddress = async () => {
+    if (!walletSession.publicKeyBase58) return;
+    try {
+      await Share.share({ message: walletSession.publicKeyBase58 });
+    } catch {
+      // Dismissed
+    }
+  };
+
+  const handlePasteRecipient = async () => {
+    const clip = (await Clipboard.getStringAsync()).trim();
+    if (!clip) return;
+    const cleaned = clip.toLowerCase().startsWith('solana:')
+      ? clip.slice(7).split('?')[0]
+      : clip;
+    setRecipientInput(cleaned);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  };
+
+  const handleSetMax = () => {
+    if (!selectedSendToken) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    const maxVal = selectedSendToken.isNative
+      ? Math.max(selectedSendToken.balance - 0.001, 0)
+      : selectedSendToken.balance;
+    setSendAmountInput(
+      maxVal > 0 ? String(Number(maxVal.toFixed(Math.min(selectedSendToken.decimals, 6)))) : '0'
+    );
+  };
+
+  const parsedSendAmount = parseFloat(sendAmountInput) || 0;
+  const recipientTrimmed = recipientInput.trim();
+  const recipientValid = isValidSolanaAddress(recipientTrimmed);
+  const hasSufficientBalance = selectedSendToken
+    ? parsedSendAmount <= selectedSendToken.balance
+    : false;
+  const canConfirmSend =
+    Boolean(selectedSendToken) &&
+    recipientValid &&
+    parsedSendAmount > 0 &&
+    hasSufficientBalance &&
+    !sending;
+
+  const handleConfirmSend = async () => {
+    if (!selectedSendToken || !canConfirmSend) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+    setSending(true);
+    try {
+      const splMint = selectedSendToken.isNative ? undefined : selectedSendToken.mintAddress;
+      const result = await signAndSendTransfer({
+        cluster: settings.cluster,
+        recipientBase58: recipientTrimmed,
+        uiAmount: parsedSendAmount,
+        splMint,
+        decimals: selectedSendToken.decimals,
+        memo: sendMemoInput.trim() || undefined,
+        authToken: walletSession.authToken || undefined,
+        customRpcUrl: settings.customRpcUrl,
+      });
+
+      if (result.success) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        const usdEstimate =
+          selectedSendToken.symbol === 'USDC' || selectedSendToken.symbol === 'USDT'
+            ? parsedSendAmount
+            : parsedSendAmount * selectedSendToken.usdPrice;
+
+        const record: Payment = {
+          id: `send_${Date.now()}`,
+          referenceKey: result.signature,
+          direction: 'sent',
+          merchantName: shortenAddress(recipientTrimmed, 6),
+          merchantAddress: recipientTrimmed,
+          fiatAmount: usdEstimate,
+          fiatCurrency: FIAT_CURRENCIES[0],
+          exchangeRatePerUsdc: 1,
+          tokenSymbol: selectedSendToken.symbol,
+          mintAddress: splMint,
+          tokenAmount: parsedSendAmount,
+          totalUsdcAmount: usdEstimate,
+          note: sendMemoInput.trim(),
+          status: 'paid',
+          txSignature: result.signature,
+          cluster: settings.cluster,
+          createdAtMillis: Date.now(),
+        };
+
+        addPayment(record);
+        setSendOpen(false);
+        setReceiptPayment(record);
+        refreshTokens();
+        refreshOnChainActivity();
+      } else {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        Alert.alert('Transfer Failed', result.error || 'Transaction was not completed.');
+      }
+    } catch (err: any) {
+      Alert.alert('Transfer Error', err?.message || 'Unexpected error.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const openExplorer = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    if (!walletSession.connected || !walletSession.publicKeyBase58) {
+      Alert.alert('Connect Wallet', 'Connect a Solana wallet first to view your address on Solana Explorer.');
+      return;
+    }
+    Linking.openURL(getExplorerAddressUrl(walletSession.publicKeyBase58, settings.cluster));
+  };
+
+  const featuredMarkets = useMemo(() => {
+    return ['SOL', 'USDC', 'JUP', 'BONK', 'WIF']
+      .map((sym) => ({
+        symbol: sym,
+        usdPrice: marketPrices[sym]?.usdPrice ?? (sym === 'USDC' ? 1 : 0),
+        change24hPct: marketPrices[sym]?.change24hPct ?? 0,
+      }))
+      .filter((m) => m.usdPrice > 0);
+  }, [marketPrices]);
+
+  return (
+    <View style={styles.root}>
+      <ScrollView
+        style={styles.root}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={Colors.emerald}
+            colors={[Colors.emerald]}
+          />
+        }
+      >
+        {/* OPay-Style Emerald Balance Card + Integrated Last Transaction Footer */}
+        <View style={styles.heroWrap}>
+          <LinearGradient
+            colors={[...Gradients.emeraldCard]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.emeraldCard}
+          >
+            <View style={styles.emeraldTopRow}>
+              <Pressable
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  toggleHideBalances();
+                }}
+                style={({ pressed }) => [styles.availRow, pressed && { opacity: 0.7 }]}
+              >
+                <ShieldCheckIcon size={15} color={Colors.onEmeraldPrimary} />
+                <Text style={styles.availLabel}>Available Balance</Text>
+                {hideBalances ? (
+                  <EyeOffIcon size={15} color={Colors.onEmeraldSecondary} />
+                ) : (
+                  <EyeIcon size={15} color={Colors.onEmeraldSecondary} />
+                )}
+              </Pressable>
+
+              {walletSession.connected ? (
+                <Pressable
+                  onPress={openReceiveModal}
+                  style={({ pressed }) => [styles.addMoneyPill, pressed && { opacity: 0.8 }]}
+                >
+                  <Text style={styles.addMoneyText}>+ Receive</Text>
+                </Pressable>
+              ) : (
+                <Pressable
+                  onPress={handleConnect}
+                  disabled={isConnecting}
+                  style={({ pressed }) => [styles.addMoneyPill, pressed && { opacity: 0.8 }]}
+                >
+                  {isConnecting ? (
+                    <ActivityIndicator size="small" color={Colors.onEmeraldPrimary} />
+                  ) : (
+                    <Text style={styles.addMoneyText}>+ Connect</Text>
+                  )}
+                </Pressable>
+              )}
+            </View>
+
+            <View style={styles.balanceMainRow}>
+              <Text style={styles.emeraldBalance}>
+                {!walletSession.connected
+                  ? 'Connect Wallet'
+                  : hideBalances
+                    ? '••••••'
+                    : `$${totalUsd.toLocaleString('en-US', {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}`}
+              </Text>
+            </View>
+
+            <View style={styles.emeraldSubRow}>
+              {walletSession.connected ? (
+                <>
+                  <Text style={styles.emeraldSubText}>
+                    {hideBalances
+                      ? '••••'
+                      : selectedCurrency.code !== 'USD'
+                        ? `≈ ${formatFiatAmount(selectedCurrency, totalFiat)}`
+                        : `${sortedTokens.length} asset${sortedTokens.length === 1 ? '' : 's'} on ${settings.cluster === 'devnet' ? 'Devnet' : 'Mainnet'}`}
+                  </Text>
+                  <Pressable
+                    onPress={handleCopyAddress}
+                    style={({ pressed }) => [styles.addrChip, pressed && { opacity: 0.7 }]}
+                  >
+                    <Text style={styles.addrChipText}>
+                      {shortenAddress(walletSession.publicKeyBase58, 4)}
+                    </Text>
+                    {copiedReceive ? (
+                      <CheckIcon size={12} color={Colors.onEmeraldPrimary} />
+                    ) : (
+                      <CopyIcon size={12} color={Colors.onEmeraldPrimary} />
+                    )}
+                  </Pressable>
+                </>
+              ) : (
+                <Text style={styles.emeraldSubText}>
+                  Tap + Connect to link Seed Vault, Phantom, or Solflare
+                </Text>
+              )}
+            </View>
+          </LinearGradient>
+
+          {/* Attached Transaction Strip (OPay style) */}
+          <Pressable
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              if (latestPayment) {
+                setReceiptPayment(latestPayment);
+              } else {
+                navigation.navigate('Activity');
+              }
+            }}
+            style={({ pressed }) => [styles.lastTxStrip, pressed && { opacity: 0.8 }]}
+          >
+            <View style={styles.lastTxLeft}>
+              <View style={styles.lastTxDot} />
+              <Text style={styles.lastTxText} numberOfLines={1}>
+                {latestPayment
+                  ? `${latestPayment.direction === 'sent' ? 'Sent to' : 'Charge'} ${latestPayment.merchantName} · ${formatTokenQty(latestPayment.tokenAmount)} ${latestPayment.tokenSymbol}`
+                  : 'No recent transactions yet'}
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => navigation.navigate('Activity')}
+              style={({ pressed }) => [styles.txLinkRow, pressed && { opacity: 0.7 }]}
+              hitSlop={8}
+            >
+              <Text style={styles.txLinkText}>Transactions</Text>
+              <ChevronRightIcon size={14} color={Colors.emerald} />
+            </Pressable>
+          </Pressable>
+        </View>
+
+        {/* Merchant POS Sales Bar (OPay "Business Service - Today's Sales" style) */}
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            navigation.navigate('Charge');
+          }}
+          style={({ pressed }) => [styles.businessBar, pressed && { opacity: 0.8 }]}
+        >
+          <View style={styles.businessLeft}>
+            <View style={styles.businessIconWrap}>
+              <StoreIcon size={16} color={Colors.emerald} />
+            </View>
+            <Text style={styles.businessLabel}>
+              Merchant POS · Today's Sales:{' '}
+              <Text style={styles.businessAmount}>
+                {hideBalances
+                  ? '••••'
+                  : formatFiatAmount(selectedCurrency, todaySalesUsd * activeFiatRate)}
+              </Text>
+            </Text>
+          </View>
+          <ChevronRightIcon size={16} color={Colors.textMuted} />
+        </Pressable>
+
+        {/* 4 Primary Circular Actions (OPay style) */}
+        <View style={styles.primaryActionsCard}>
+          <Pressable
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              navigation.navigate('Pay');
+            }}
+            style={({ pressed }) => [styles.primaryActionItem, pressed && { opacity: 0.75 }]}
+          >
+            <View style={styles.circleIcon}>
+              <ScanIcon size={21} color={Colors.onEmeraldPrimary} />
+            </View>
+            <Text style={styles.primaryActionLabel}>Scan & Pay</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => openSendModal()}
+            style={({ pressed }) => [styles.primaryActionItem, pressed && { opacity: 0.75 }]}
+          >
+            <View style={styles.circleIcon}>
+              <SendIcon size={19} color={Colors.onEmeraldPrimary} />
+            </View>
+            <Text style={styles.primaryActionLabel}>Send</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={openReceiveModal}
+            style={({ pressed }) => [styles.primaryActionItem, pressed && { opacity: 0.75 }]}
+          >
+            <View style={styles.circleIcon}>
+              <ArrowDownLeftIcon size={21} color={Colors.onEmeraldPrimary} />
+            </View>
+            <Text style={styles.primaryActionLabel}>Receive</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              navigation.navigate('Charge');
+            }}
+            style={({ pressed }) => [styles.primaryActionItem, pressed && { opacity: 0.75 }]}
+          >
+            <View style={styles.circleIcon}>
+              <ChargeIcon size={20} color={Colors.onEmeraldPrimary} />
+            </View>
+            <Text style={styles.primaryActionLabel}>Charge</Text>
+          </Pressable>
+        </View>
+
+        {/* 2x4 Quick Services Grid (OPay style — all real tools) */}
+        <View style={styles.servicesCard}>
+          <View style={styles.servicesRow}>
+            <Pressable
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                navigation.navigate('Convert');
+              }}
+              style={({ pressed }) => [styles.serviceItem, pressed && { opacity: 0.7 }]}
+            >
+              <View style={styles.serviceIconBox}>
+                <CalculatorIcon size={20} color={Colors.emerald} />
+              </View>
+              <Text style={styles.serviceLabel}>Converter</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                navigation.navigate('Pay');
+              }}
+              style={({ pressed }) => [styles.serviceItem, pressed && { opacity: 0.7 }]}
+            >
+              <View style={styles.serviceIconBox}>
+                <ArrowUpRightIcon size={20} color={Colors.violet} />
+              </View>
+              <Text style={styles.serviceLabel}>Quick Pay</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                navigation.navigate('Activity');
+              }}
+              style={({ pressed }) => [styles.serviceItem, pressed && { opacity: 0.7 }]}
+            >
+              <View style={styles.serviceIconBox}>
+                <ActivityIcon size={20} color={Colors.textPrimary} />
+              </View>
+              <Text style={styles.serviceLabel}>Receipts</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={openExplorer}
+              style={({ pressed }) => [styles.serviceItem, pressed && { opacity: 0.7 }]}
+            >
+              <View style={styles.serviceIconBox}>
+                <ExternalLinkIcon size={19} color={Colors.emerald} />
+              </View>
+              <Text style={styles.serviceLabel}>Explorer</Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.servicesRow}>
+            <Pressable
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                navigation.navigate('Charge');
+              }}
+              style={({ pressed }) => [styles.serviceItem, pressed && { opacity: 0.7 }]}
+            >
+              <View style={styles.serviceIconBox}>
+                <StoreIcon size={19} color={Colors.emerald} />
+              </View>
+              <Text style={styles.serviceLabel}>POS Mode</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                setSettingsOpen(true);
+              }}
+              style={({ pressed }) => [styles.serviceItem, pressed && { opacity: 0.7 }]}
+            >
+              <View style={styles.serviceIconBox}>
+                <GlobeIcon size={19} color={settings.cluster === 'devnet' ? Colors.amber : Colors.emerald} />
+              </View>
+              <Text style={styles.serviceLabel}>
+                {settings.cluster === 'devnet' ? 'Devnet' : 'Mainnet'}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                onRefresh();
+              }}
+              style={({ pressed }) => [styles.serviceItem, pressed && { opacity: 0.7 }]}
+            >
+              <View style={styles.serviceIconBox}>
+                <CopyIcon size={18} color={Colors.textPrimary} />
+              </View>
+              <Text style={styles.serviceLabel}>Refresh</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                setSettingsOpen(true);
+              }}
+              style={({ pressed }) => [styles.serviceItem, pressed && { opacity: 0.7 }]}
+            >
+              <View style={styles.serviceIconBox}>
+                <SettingsIcon size={19} color={Colors.textSecondary} />
+              </View>
+              <Text style={styles.serviceLabel}>Settings</Text>
+            </Pressable>
+          </View>
+        </View>
+
+        {/* Crypto ↔ Fiat Calculator Banner Card (OPay highlight banner slot) */}
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            navigation.navigate('Convert');
+          }}
+          style={({ pressed }) => [pressed && { opacity: 0.88 }]}
+        >
+          <LinearGradient
+            colors={['#172C26', '#161D2C', '#1D1833']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.calcBanner}
+          >
+            <View style={styles.calcBannerLeft}>
+              <Text style={styles.calcBannerEyebrow}>LIVE CONVERTER</Text>
+              <Text style={styles.calcBannerTitle}>Crypto ↔ Fiat Calculator</Text>
+              <Text style={styles.calcBannerSub}>
+                {marketPrices.SOL
+                  ? `1 SOL ≈ $${marketPrices.SOL.usdPrice.toFixed(2)} · 1 USDC ≈ ${selectedCurrency.symbol}${activeFiatRate.toFixed(2)}`
+                  : 'Convert SOL, USDC, BONK, JUP & more instantly'}
+              </Text>
+            </View>
+            <View style={styles.calcBannerBtn}>
+              <Text style={styles.calcBannerBtnText}>Convert</Text>
+            </View>
+          </LinearGradient>
+        </Pressable>
+
+        {/* Wallet Assets List (when connected) */}
+        {walletSession.connected ? (
+          <View style={styles.section}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Your Assets</Text>
+              {isLoadingTokens ? (
+                <ActivityIndicator size="small" color={Colors.emerald} />
+              ) : (
+                <Text style={styles.sectionMeta}>Tap asset to send</Text>
+              )}
+            </View>
+
+            {sortedTokens.length > 0 ? (
+              <View style={styles.listCard}>
+                {sortedTokens.map((t, idx) => {
+                  const up = t.change24hPct >= 0;
+                  return (
+                    <Pressable
+                      key={t.mintAddress}
+                      onPress={() => openSendModal(t)}
+                      style={({ pressed }) => [
+                        styles.assetRow,
+                        idx > 0 && styles.rowBorder,
+                        pressed && { opacity: 0.78 },
+                      ]}
+                    >
+                      <TokenBadge symbol={t.symbol} logoUri={t.logoUri} size={40} />
+                      <View style={styles.assetInfo}>
+                        <Text style={styles.assetSymbol}>{t.symbol}</Text>
+                        <Text style={styles.assetBalance}>
+                          {hideBalances ? '••••' : `${formatTokenQty(t.balance)} ${t.symbol}`}
+                        </Text>
+                      </View>
+                      <View style={styles.assetRight}>
+                        <Text style={styles.assetUsd}>
+                          {hideBalances
+                            ? '••••'
+                            : `$${t.usdBalance > 0 && t.usdBalance < 0.01 ? t.usdBalance.toFixed(4) : t.usdBalance.toFixed(2)}`}
+                        </Text>
+                        {t.usdPrice > 0 ? (
+                          <Text style={[styles.assetDelta, { color: up ? Colors.green : Colors.red }]}>
+                            {up ? '+' : ''}
+                            {t.change24hPct.toFixed(1)}%
+                          </Text>
+                        ) : (
+                          <Text style={styles.assetBalance}>{t.name}</Text>
+                        )}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : (
+              <View style={styles.emptyBox}>
+                <Text style={styles.emptyBoxText}>No balances found on {settings.cluster}.</Text>
+              </View>
+            )}
+          </View>
+        ) : null}
+
+        {/* Live Market Rates */}
+        {featuredMarkets.length > 0 ? (
+          <View style={styles.section}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Live Rates</Text>
+              <CoinGeckoAttribution sourceStatus={rates.sourceLabel} />
+            </View>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.marketStrip}
+            >
+              {featuredMarkets.map((m) => {
+                const up = m.change24hPct >= 0;
+                return (
+                  <Pressable
+                    key={m.symbol}
+                    onPress={() => navigation.navigate('Convert')}
+                    style={({ pressed }) => [styles.marketCard, pressed && { opacity: 0.8 }]}
+                  >
+                    <View style={styles.marketTop}>
+                      <Text style={styles.marketSymbol}>{m.symbol}</Text>
+                      <Text style={[styles.marketDelta, { color: up ? Colors.green : Colors.red }]}>
+                        {up ? '+' : ''}
+                        {m.change24hPct.toFixed(1)}%
+                      </Text>
+                    </View>
+                    <Text style={styles.marketPrice}>
+                      ${m.usdPrice < 0.01 ? m.usdPrice.toFixed(6) : m.usdPrice.toFixed(2)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        ) : null}
+
+        <View style={{ height: 28 }} />
+      </ScrollView>
+
+      {/* SEND MODAL */}
+      <Modal
+        visible={sendOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => !sending && setSendOpen(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Send Assets</Text>
+              <Pressable
+                onPress={() => !sending && setSendOpen(false)}
+                style={({ pressed }) => [styles.modalClose, pressed && { opacity: 0.6 }]}
+              >
+                <CloseIcon size={18} color={Colors.textSecondary} />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.modalBody}
+            >
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Asset</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.assetStrip}
+                >
+                  {sortedTokens.map((t) => {
+                    const active = selectedSendToken?.mintAddress === t.mintAddress;
+                    return (
+                      <Pressable
+                        key={t.mintAddress}
+                        onPress={() => setSendTokenMint(t.mintAddress)}
+                        style={({ pressed }) => [
+                          styles.assetChip,
+                          active && styles.assetChipActive,
+                          pressed && { opacity: 0.78 },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.assetChipSymbol,
+                            active && { color: Colors.textOnAccent },
+                          ]}
+                        >
+                          {t.symbol}
+                        </Text>
+                        <Text
+                          style={[
+                            styles.assetChipBal,
+                            active && { color: Colors.onEmeraldSecondary },
+                          ]}
+                        >
+                          {formatTokenQty(t.balance)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+
+              <View style={styles.fieldGroup}>
+                <View style={styles.labelRow}>
+                  <Text style={styles.fieldLabel}>Recipient Address</Text>
+                  <Pressable
+                    onPress={handlePasteRecipient}
+                    style={({ pressed }) => [pressed && { opacity: 0.6 }]}
+                  >
+                    <Text style={styles.inlineLink}>Paste</Text>
+                  </Pressable>
+                </View>
+                <TextInput
+                  style={[
+                    styles.textInput,
+                    styles.monoInput,
+                    recipientTrimmed.length > 0 && !recipientValid && styles.inputError,
+                  ]}
+                  value={recipientInput}
+                  onChangeText={setRecipientInput}
+                  placeholder="Enter Solana wallet address"
+                  placeholderTextColor={Colors.textMuted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                {recipientTrimmed.length > 0 && !recipientValid ? (
+                  <Text style={styles.errorHint}>Invalid Solana base58 address</Text>
+                ) : null}
+              </View>
+
+              <View style={styles.fieldGroup}>
+                <View style={styles.labelRow}>
+                  <Text style={styles.fieldLabel}>
+                    Amount ({selectedSendToken?.symbol ?? 'SOL'})
+                  </Text>
+                  <Pressable
+                    onPress={handleSetMax}
+                    style={({ pressed }) => [pressed && { opacity: 0.6 }]}
+                  >
+                    <Text style={styles.inlineLink}>
+                      Max: {selectedSendToken ? formatTokenQty(selectedSendToken.balance) : '0'}
+                    </Text>
+                  </Pressable>
+                </View>
+                <TextInput
+                  style={[
+                    styles.textInput,
+                    styles.amountField,
+                    parsedSendAmount > 0 && !hasSufficientBalance && styles.inputError,
+                  ]}
+                  value={sendAmountInput}
+                  onChangeText={(t) => setSendAmountInput(t.replace(/[^0-9.]/g, ''))}
+                  placeholder="0.00"
+                  placeholderTextColor={Colors.textMuted}
+                  keyboardType="decimal-pad"
+                />
+                {parsedSendAmount > 0 && !hasSufficientBalance ? (
+                  <Text style={styles.errorHint}>Insufficient balance</Text>
+                ) : selectedSendToken && selectedSendToken.usdPrice > 0 && parsedSendAmount > 0 ? (
+                  <Text style={styles.usdHint}>
+                    ≈ ${(parsedSendAmount * selectedSendToken.usdPrice).toFixed(2)} USD
+                  </Text>
+                ) : null}
+              </View>
+
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Memo (optional)</Text>
+                <TextInput
+                  style={styles.textInput}
+                  value={sendMemoInput}
+                  onChangeText={setSendMemoInput}
+                  placeholder="Add an on-chain memo"
+                  placeholderTextColor={Colors.textMuted}
+                  maxLength={100}
+                />
+              </View>
+
+              <View style={styles.summaryBox}>
+                <View style={styles.summaryRow}>
+                  <Text style={styles.summaryLabel}>Network</Text>
+                  <Text
+                    style={[
+                      styles.summaryVal,
+                      { color: settings.cluster === 'devnet' ? Colors.amber : Colors.emerald },
+                    ]}
+                  >
+                    Solana {settings.cluster === 'devnet' ? 'Devnet' : 'Mainnet'}
+                  </Text>
+                </View>
+                <View style={styles.summaryRow}>
+                  <Text style={styles.summaryLabel}>Est. Network Fee</Text>
+                  <Text style={styles.summaryVal}>~0.000005 SOL</Text>
+                </View>
+              </View>
+
+              <Pressable
+                disabled={!canConfirmSend}
+                onPress={handleConfirmSend}
+                style={({ pressed }) => [pressed && canConfirmSend && { opacity: 0.88 }]}
+              >
+                <LinearGradient
+                  colors={
+                    canConfirmSend
+                      ? [...Gradients.accent]
+                      : [Colors.bgCardLight, Colors.bgCardLight]
+                  }
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 0 }}
+                  style={styles.submitBtn}
+                >
+                  {sending ? (
+                    <View style={styles.sendingRow}>
+                      <ActivityIndicator color={Colors.textOnAccent} size="small" />
+                      <Text style={styles.submitText}>Signing & Sending...</Text>
+                    </View>
+                  ) : (
+                    <Text
+                      style={[
+                        styles.submitText,
+                        !canConfirmSend && { color: Colors.textMuted },
+                      ]}
+                    >
+                      Send{' '}
+                      {parsedSendAmount > 0 && selectedSendToken
+                        ? `${formatTokenQty(parsedSendAmount)} ${selectedSendToken.symbol}`
+                        : ''}
+                    </Text>
+                  )}
+                </LinearGradient>
+              </Pressable>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* RECEIVE MODAL */}
+      <Modal
+        visible={receiveOpen}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setReceiveOpen(false)}
+      >
+        <Pressable style={styles.receiveBackdrop} onPress={() => setReceiveOpen(false)}>
+          <Pressable style={styles.receiveSheet} onPress={() => {}}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Receive Solana Assets</Text>
+              <Pressable
+                onPress={() => setReceiveOpen(false)}
+                style={({ pressed }) => [styles.modalClose, pressed && { opacity: 0.6 }]}
+              >
+                <CloseIcon size={18} color={Colors.textSecondary} />
+              </Pressable>
+            </View>
+
+            <View style={styles.receiveQrWrap}>
+              {walletSession.publicKeyBase58 ? (
+                <QRCode
+                  value={`solana:${walletSession.publicKeyBase58}`}
+                  size={196}
+                  backgroundColor="#FFFFFF"
+                  color="#0B0D12"
+                />
+              ) : null}
+            </View>
+
+            <View style={styles.receiveAddrBox}>
+              <Text style={styles.receiveAddrLabel}>Your Wallet Address</Text>
+              <Text style={styles.receiveAddrFull} selectable>
+                {walletSession.publicKeyBase58}
+              </Text>
+            </View>
+
+            <View
+              style={[
+                styles.networkNotice,
+                {
+                  backgroundColor:
+                    settings.cluster === 'devnet' ? Colors.amberBg : Colors.greenBg,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.networkNoticeText,
+                  { color: settings.cluster === 'devnet' ? Colors.amber : Colors.emerald },
+                ]}
+              >
+                Send only Solana {settings.cluster === 'devnet' ? 'Devnet' : 'Mainnet'} SOL or SPL tokens to this address.
+              </Text>
+            </View>
+
+            <View style={styles.receiveActions}>
+              <Pressable
+                onPress={handleCopyAddress}
+                style={({ pressed }) => [{ flex: 1 }, pressed && { opacity: 0.85 }]}
+              >
+                <LinearGradient
+                  colors={[...Gradients.accent]}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 0 }}
+                  style={styles.receivePrimaryBtn}
+                >
+                  {copiedReceive ? (
+                    <CheckIcon size={16} color={Colors.textOnAccent} />
+                  ) : (
+                    <CopyIcon size={16} color={Colors.textOnAccent} />
+                  )}
+                  <Text style={styles.receivePrimaryText}>
+                    {copiedReceive ? 'Copied' : 'Copy Address'}
+                  </Text>
+                </LinearGradient>
+              </Pressable>
+
+              <Pressable
+                onPress={handleShareAddress}
+                style={({ pressed }) => [styles.receiveOutlineBtn, pressed && { opacity: 0.7 }]}
+              >
+                <ShareIcon size={16} color={Colors.textPrimary} />
+                <Text style={styles.receiveOutlineText}>Share</Text>
+              </Pressable>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <ReceiptModal payment={receiptPayment} onClose={() => setReceiptPayment(null)} />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: Colors.bg },
+  content: { paddingHorizontal: 16, paddingTop: 8, gap: 14 },
+
+  heroWrap: {
+    borderRadius: 22,
+    overflow: 'hidden',
+    backgroundColor: '#12221D',
+    borderWidth: 1,
+    borderColor: 'rgba(22,224,141,0.16)',
+    ...Shadows.medium,
+  },
+  emeraldCard: {
+    paddingHorizontal: 18,
+    paddingTop: 18,
+    paddingBottom: 16,
+    gap: 10,
+  },
+  emeraldTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  availRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  availLabel: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.onEmeraldPrimary },
+  addMoneyPill: {
+    backgroundColor: Colors.onEmeraldPillBg,
+    borderWidth: 1,
+    borderColor: Colors.onEmeraldBorder,
+    borderRadius: 999,
+    paddingHorizontal: 13,
+    paddingVertical: 6,
+    minWidth: 88,
+    alignItems: 'center',
+  },
+  addMoneyText: { fontFamily: Fonts.bold, fontSize: 12, color: Colors.onEmeraldPrimary },
+  balanceMainRow: { marginTop: 2 },
+  emeraldBalance: {
+    fontFamily: Fonts.extraBold,
+    fontSize: 32,
+    color: Colors.onEmeraldPrimary,
+    letterSpacing: -0.8,
+  },
+  emeraldSubRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  emeraldSubText: {
+    fontFamily: Fonts.medium,
+    fontSize: 12,
+    color: Colors.onEmeraldSecondary,
+  },
+  addrChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: Colors.onEmeraldPillBg,
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  addrChipText: { fontFamily: Fonts.mono, fontSize: 11, color: Colors.onEmeraldPrimary },
+
+  lastTxStrip: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    backgroundColor: '#101B18',
+    gap: 10,
+  },
+  lastTxLeft: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 },
+  lastTxDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: Colors.emerald },
+  lastTxText: { fontFamily: Fonts.medium, fontSize: 12, color: Colors.textSecondary, flex: 1 },
+  txLinkRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  txLinkText: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.emerald },
+
+  businessBar: {
+    backgroundColor: Colors.bgCard,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  businessLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
+  businessIconWrap: {
+    width: 30,
+    height: 30,
+    borderRadius: 10,
+    backgroundColor: Colors.emeraldBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  businessLabel: { fontFamily: Fonts.medium, fontSize: 13, color: Colors.textSecondary },
+  businessAmount: { fontFamily: Fonts.bold, color: Colors.emerald },
+
+  primaryActionsCard: {
+    backgroundColor: Colors.bgCard,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingVertical: 18,
+    paddingHorizontal: 10,
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+  },
+  primaryActionItem: { alignItems: 'center', gap: 8, width: 72 },
+  circleIcon: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: Colors.emerald,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Shadows.glow,
+  },
+  primaryActionLabel: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.textPrimary },
+
+  servicesCard: {
+    backgroundColor: Colors.bgCard,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingVertical: 16,
+    paddingHorizontal: 10,
+    gap: 16,
+  },
+  servicesRow: { flexDirection: 'row', justifyContent: 'space-around' },
+  serviceItem: { alignItems: 'center', gap: 7, width: 74 },
+  serviceIconBox: {
+    width: 40,
+    height: 40,
+    borderRadius: 14,
+    backgroundColor: Colors.bgCardLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  serviceLabel: { fontFamily: Fonts.medium, fontSize: 11, color: Colors.textSecondary },
+
+  calcBanner: {
+    borderRadius: 20,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: 'rgba(22,224,141,0.18)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  calcBannerLeft: { flex: 1, gap: 3 },
+  calcBannerEyebrow: {
+    fontFamily: Fonts.bold,
+    fontSize: 10,
+    color: Colors.emerald,
+    letterSpacing: 1,
+  },
+  calcBannerTitle: { fontFamily: Fonts.bold, fontSize: 16, color: Colors.textPrimary },
+  calcBannerSub: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textSecondary },
+  calcBannerBtn: {
+    backgroundColor: Colors.emerald,
+    borderRadius: 999,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+  },
+  calcBannerBtnText: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.textOnAccent },
+
+  section: { gap: 10 },
+  sectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 2,
+  },
+  sectionTitle: { fontFamily: Fonts.bold, fontSize: 16, color: Colors.textPrimary },
+  sectionMeta: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted },
+
+  listCard: {
+    backgroundColor: Colors.bgCard,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    overflow: 'hidden',
+  },
+  assetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+  },
+  rowBorder: { borderTopWidth: 1, borderTopColor: Colors.border },
+  assetInfo: { flex: 1, gap: 2 },
+  assetSymbol: { fontFamily: Fonts.bold, fontSize: 15, color: Colors.textPrimary },
+  assetBalance: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted },
+  assetRight: { alignItems: 'flex-end', gap: 2 },
+  assetUsd: { fontFamily: Fonts.bold, fontSize: 15, color: Colors.textPrimary },
+  assetDelta: { fontFamily: Fonts.semiBold, fontSize: 12 },
+
+  emptyBox: {
+    backgroundColor: Colors.bgCard,
+    borderRadius: 16,
+    padding: 20,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  emptyBoxText: { fontFamily: Fonts.regular, fontSize: 13, color: Colors.textMuted },
+
+  marketStrip: { gap: 10 },
+  marketCard: {
+    backgroundColor: Colors.bgCard,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    minWidth: 118,
+    gap: 6,
+  },
+  marketTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  marketSymbol: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.textPrimary },
+  marketDelta: { fontFamily: Fonts.semiBold, fontSize: 11 },
+  marketPrice: { fontFamily: Fonts.monoBold, fontSize: 13, color: Colors.textSecondary },
+
+  // Modals
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.68)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: Colors.bgCard,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    paddingHorizontal: 22,
+    paddingTop: 20,
+    paddingBottom: 28,
+    maxHeight: '90%',
+    borderTopWidth: 1,
+    borderColor: Colors.borderLight,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+  modalTitle: { fontFamily: Fonts.bold, fontSize: 19, color: Colors.textPrimary },
+  modalClose: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: Colors.bgCardLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalBody: { gap: 14, paddingBottom: 12 },
+  fieldGroup: { gap: 6 },
+  labelRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  fieldLabel: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.textSecondary },
+  inlineLink: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.emerald },
+  assetStrip: { gap: 8 },
+  assetChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 14,
+    backgroundColor: Colors.bgCardLight,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    gap: 2,
+  },
+  assetChipActive: { backgroundColor: Colors.emerald, borderColor: Colors.emerald },
+  assetChipSymbol: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.textPrimary },
+  assetChipBal: { fontFamily: Fonts.regular, fontSize: 11, color: Colors.textMuted },
+  textInput: {
+    height: 48,
+    borderRadius: 14,
+    backgroundColor: Colors.bgInput,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: 14,
+    fontFamily: Fonts.regular,
+    fontSize: 14,
+    color: Colors.textPrimary,
+  },
+  monoInput: { fontFamily: Fonts.mono, fontSize: 12 },
+  amountField: { fontFamily: Fonts.bold, fontSize: 20 },
+  inputError: { borderColor: Colors.red },
+  errorHint: { fontFamily: Fonts.medium, fontSize: 12, color: Colors.red },
+  usdHint: { fontFamily: Fonts.medium, fontSize: 12, color: Colors.textMuted },
+  summaryBox: {
+    backgroundColor: Colors.bgCardLight,
+    borderRadius: 14,
+    padding: 14,
+    gap: 8,
+  },
+  summaryRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  summaryLabel: { fontFamily: Fonts.regular, fontSize: 13, color: Colors.textSecondary },
+  summaryVal: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.textPrimary },
+  submitBtn: {
+    height: 52,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 4,
+  },
+  sendingRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  submitText: { fontFamily: Fonts.bold, fontSize: 16, color: Colors.textOnAccent },
+
+  receiveBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.72)',
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+  },
+  receiveSheet: {
+    backgroundColor: Colors.bgCard,
+    borderRadius: 26,
+    padding: 22,
+    gap: 14,
+    borderWidth: 1,
+    borderColor: Colors.borderLight,
+    ...Shadows.medium,
+  },
+  receiveQrWrap: {
+    alignSelf: 'center',
+    padding: 16,
+    borderRadius: 18,
+    backgroundColor: '#FFFFFF',
+  },
+  receiveAddrBox: {
+    backgroundColor: Colors.bgCardLight,
+    borderRadius: 14,
+    padding: 14,
+    gap: 4,
+  },
+  receiveAddrLabel: { fontFamily: Fonts.medium, fontSize: 11, color: Colors.textMuted },
+  receiveAddrFull: { fontFamily: Fonts.mono, fontSize: 12, color: Colors.textPrimary, lineHeight: 18 },
+  networkNotice: { borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10 },
+  networkNoticeText: { fontFamily: Fonts.medium, fontSize: 12, textAlign: 'center', lineHeight: 17 },
+  receiveActions: { flexDirection: 'row', gap: 10 },
+  receivePrimaryBtn: {
+    height: 48,
+    borderRadius: 14,
+    flexDirection: 'row',
+    gap: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  receivePrimaryText: { fontFamily: Fonts.bold, fontSize: 15, color: Colors.textOnAccent },
+  receiveOutlineBtn: {
+    width: 104,
+    height: 48,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: Colors.borderLight,
+    flexDirection: 'row',
+    gap: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  receiveOutlineText: { fontFamily: Fonts.semiBold, fontSize: 14, color: Colors.textPrimary },
+});

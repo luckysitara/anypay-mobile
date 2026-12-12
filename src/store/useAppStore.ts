@@ -16,12 +16,19 @@ import {
   fetchWalletSignatures,
   OnChainSignatureSummary,
 } from '../services/solana';
-import { fetchFiatRates, fetchTokenPrices } from '../services/coingecko';
+import {
+  fetchFiatRates,
+  fetchTokenPrices,
+  TokenPriceData,
+} from '../services/coingecko';
+
+export const CALCULATOR_SYMBOLS = ['SOL', 'USDC', 'USDT', 'BONK', 'JUP', 'WIF'] as const;
 
 interface AppState {
   walletSession: WalletSession;
   settings: MerchantSettings;
   rates: RateSnapshot;
+  marketPrices: Record<string, TokenPriceData>;
   isRefreshingRates: boolean;
   isLoadingTokens: boolean;
   customerTokens: WalletToken[];
@@ -31,6 +38,8 @@ interface AppState {
   selectedCurrency: FiatCurrency;
   amountInput: string;
   chargeNote: string;
+  hideBalances: boolean;
+  settingsOpen: boolean;
 
   isConnectingWallet: boolean;
   walletError: string | null;
@@ -40,14 +49,14 @@ interface AppState {
   setSelectedCurrency: (c: FiatCurrency) => void;
   setAmountInput: (v: string) => void;
   setChargeNote: (v: string) => void;
-  onKeypadDigit: (digit: string) => void;
-  onKeypadBackspace: () => void;
-  onKeypadClear: () => void;
+  toggleHideBalances: () => void;
+  setSettingsOpen: (open: boolean) => void;
   setBackendTestResult: (r: string | null) => void;
   clearWalletError: () => void;
   disconnectWallet: () => Promise<void>;
 
   refreshRates: () => Promise<void>;
+  refreshMarketPrices: () => Promise<void>;
   refreshTokens: () => Promise<void>;
   refreshOnChainActivity: () => Promise<void>;
   connectRealWallet: () => Promise<void>;
@@ -86,6 +95,7 @@ export const useAppStore = create<AppState>()(
       walletSession: defaultWallet,
       settings: defaultSettings,
       rates: defaultRates,
+      marketPrices: {},
       isRefreshingRates: false,
       isLoadingTokens: false,
       customerTokens: [],
@@ -95,6 +105,8 @@ export const useAppStore = create<AppState>()(
       selectedCurrency: FIAT_CURRENCIES[0],
       amountInput: '0',
       chargeNote: '',
+      hideBalances: false,
+      settingsOpen: false,
 
       isConnectingWallet: false,
       walletError: null,
@@ -117,32 +129,8 @@ export const useAppStore = create<AppState>()(
       setSelectedCurrency: (c) => set({ selectedCurrency: c }),
       setAmountInput: (v) => set({ amountInput: v }),
       setChargeNote: (v) => set({ chargeNote: v.slice(0, 64) }),
-
-      onKeypadDigit: (digit) =>
-        set((state) => {
-          const current = state.amountInput;
-          let next: string;
-          if (digit === '.') {
-            next = current.includes('.') ? current : current === '' ? '0.' : current + '.';
-          } else if (current === '0') {
-            next = digit;
-          } else if (current.includes('.') && current.split('.')[1].length >= 2) {
-            next = current;
-          } else if (current.length >= 9) {
-            next = current;
-          } else {
-            next = current + digit;
-          }
-          return { amountInput: next };
-        }),
-
-      onKeypadBackspace: () =>
-        set((state) => ({
-          amountInput: state.amountInput.length <= 1 ? '0' : state.amountInput.slice(0, -1),
-        })),
-
-      onKeypadClear: () => set({ amountInput: '0' }),
-
+      toggleHideBalances: () => set((s) => ({ hideBalances: !s.hideBalances })),
+      setSettingsOpen: (open) => set({ settingsOpen: open }),
       setBackendTestResult: (r) => set({ backendTestResult: r }),
       clearWalletError: () => set({ walletError: null }),
 
@@ -155,10 +143,27 @@ export const useAppStore = create<AppState>()(
       refreshRates: async () => {
         set({ isRefreshingRates: true });
         try {
-          const rates = await fetchFiatRates();
+          const [rates] = await Promise.all([
+            fetchFiatRates(),
+            get().refreshMarketPrices(),
+          ]);
           set({ rates, isRefreshingRates: false });
         } catch {
           set({ isRefreshingRates: false });
+        }
+      },
+
+      refreshMarketPrices: async () => {
+        try {
+          const prices = await fetchTokenPrices([...CALCULATOR_SYMBOLS]);
+          if (prices.length === 0) return;
+          const map: Record<string, TokenPriceData> = {};
+          for (const p of prices) {
+            map[p.symbol] = p;
+          }
+          set({ marketPrices: map });
+        } catch {
+          // Keep existing cached prices
         }
       },
 
@@ -175,9 +180,16 @@ export const useAppStore = create<AppState>()(
           );
 
           const hasSeeker = rawTokens.some((t) => t.isSeekerGenesisToken);
-          const symbols = rawTokens.map((t) => t.symbol);
+          const symbols = Array.from(
+            new Set([...rawTokens.map((t) => t.symbol), ...CALCULATOR_SYMBOLS])
+          );
           const prices = await fetchTokenPrices(symbols);
           const priceMap = new Map(prices.map((p) => [p.symbol, p]));
+
+          const marketObj: Record<string, TokenPriceData> = { ...get().marketPrices };
+          for (const p of prices) {
+            marketObj[p.symbol] = p;
+          }
 
           const enriched = rawTokens.map((token) => {
             const price = priceMap.get(token.symbol);
@@ -194,6 +206,7 @@ export const useAppStore = create<AppState>()(
 
           set((state) => ({
             customerTokens: enriched,
+            marketPrices: marketObj,
             isLoadingTokens: false,
             walletSession: {
               ...state.walletSession,
@@ -271,12 +284,13 @@ export const useAppStore = create<AppState>()(
         payments: state.payments,
         selectedCurrency: state.selectedCurrency,
         walletSession: state.walletSession,
+        hideBalances: state.hideBalances,
       }),
     }
   )
 );
 
-// Auto-fetch live CoinGecko rates on startup
+// Auto-fetch live CoinGecko rates & token prices on startup
 setTimeout(() => {
   useAppStore.getState().refreshRates();
 }, 300);

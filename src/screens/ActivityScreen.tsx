@@ -20,11 +20,7 @@ import { StatusChip } from '../components/StatusChip';
 import { ReceiptModal } from '../components/ReceiptModal';
 import { ExternalLinkIcon } from '../components/Icons';
 import { useAppStore } from '../store/useAppStore';
-import {
-  Payment,
-  formatTokenQty,
-  getExplorerTxUrl,
-} from '../types';
+import { Payment, formatTokenQty, getExplorerTxUrl } from '../types';
 import { checkReferenceOnChain, OnChainSignatureSummary } from '../services/solana';
 import { shortenAddress } from '../services/wallet';
 
@@ -75,7 +71,6 @@ export function ActivityScreen() {
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      // Re-verify any pending/confirming received charges on Solana RPC
       const pendingCharges = payments.filter(
         (p) => p.direction === 'received' && (p.status === 'pending' || p.status === 'confirming')
       );
@@ -209,11 +204,11 @@ export function ActivityScreen() {
               { backgroundColor: tx.err ? Colors.redBg : Colors.greenBg },
             ]}
           >
-            <Text style={[styles.txPillText, { color: tx.err ? Colors.red : Colors.green }]}>
+            <Text style={[styles.txPillText, { color: tx.err ? Colors.red : Colors.emerald }]}>
               {tx.err ? 'Failed' : 'Confirmed'}
             </Text>
           </View>
-          <ExternalLinkIcon size={15} color={Colors.accent} />
+          <ExternalLinkIcon size={15} color={Colors.emerald} />
         </View>
       </View>
     </Pressable>
@@ -229,14 +224,14 @@ export function ActivityScreen() {
           <Text style={styles.emptySub}>
             {walletSession.connected
               ? `Pull down to refresh recent Solana ${settings.cluster === 'devnet' ? 'Devnet' : 'Mainnet'} signatures.`
-              : 'Connect your wallet to inspect live on-chain transaction history.'}
+              : 'Connect your wallet on Home to inspect live on-chain transaction history.'}
           </Text>
           {!walletSession.connected ? (
             <Pressable
-              onPress={() => navigation.navigate('Wallet')}
+              onPress={() => navigation.navigate('Home')}
               style={({ pressed }) => [styles.emptyCta, pressed && { opacity: 0.85 }]}
             >
-              <Text style={styles.emptyCtaText}>Connect Wallet</Text>
+              <Text style={styles.emptyCtaText}>Go to Home</Text>
             </Pressable>
           ) : null}
         </View>
@@ -247,7 +242,7 @@ export function ActivityScreen() {
       <View style={styles.empty}>
         <Text style={styles.emptyTitle}>No activity yet</Text>
         <Text style={styles.emptySub}>
-          Create a merchant charge or send a payment to see real receipts here.
+          Create a merchant charge or send a payment to see verified receipts here.
         </Text>
         <Pressable
           onPress={() => navigation.navigate('Charge')}
@@ -277,7 +272,7 @@ export function ActivityScreen() {
             <RefreshControl
               refreshing={refreshing}
               onRefresh={onRefresh}
-              tintColor={Colors.accent}
+              tintColor={Colors.emerald}
             />
           }
         />
@@ -297,7 +292,7 @@ export function ActivityScreen() {
             <RefreshControl
               refreshing={refreshing}
               onRefresh={onRefresh}
-              tintColor={Colors.accent}
+              tintColor={Colors.emerald}
             />
           }
         />
@@ -310,32 +305,38 @@ export function ActivityScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: Colors.bg },
-  content: { paddingHorizontal: 20, paddingTop: 12 },
-  headerWrap: { gap: 16, marginBottom: 16 },
+  content: { paddingHorizontal: 16, paddingTop: 10 },
+  headerWrap: { gap: 14, marginBottom: 14 },
 
-  volumeOuter: { borderRadius: 24, overflow: 'hidden', ...Shadows.medium },
-  volumeCard: { borderRadius: 24, padding: 24 },
+  volumeOuter: {
+    borderRadius: 22,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: Colors.borderLight,
+    ...Shadows.medium,
+  },
+  volumeCard: { borderRadius: 22, padding: 22 },
   volLabel: { fontFamily: Fonts.medium, fontSize: 13, color: Colors.onDarkSecondary },
-  volAmount: { fontFamily: Fonts.extraBold, fontSize: 36, color: Colors.greenBright, marginTop: 4 },
+  volAmount: { fontFamily: Fonts.extraBold, fontSize: 34, color: Colors.emerald, marginTop: 4 },
   volMeta: { fontFamily: Fonts.regular, fontSize: 13, color: Colors.onDarkMuted, marginTop: 4 },
 
   filterRow: { gap: 8 },
   filterChip: {
-    paddingHorizontal: 16,
-    paddingVertical: 9,
+    paddingHorizontal: 15,
+    paddingVertical: 8,
     borderRadius: 20,
     backgroundColor: Colors.bgCard,
     borderWidth: 1,
     borderColor: Colors.border,
   },
-  filterOn: { backgroundColor: Colors.accent, borderColor: Colors.accent },
+  filterOn: { backgroundColor: Colors.emerald, borderColor: Colors.emerald },
   filterText: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.textSecondary },
-  filterTextOn: { color: '#FFFFFF' },
+  filterTextOn: { color: Colors.textOnAccent, fontFamily: Fonts.bold },
 
   paymentCard: {
     backgroundColor: Colors.bgCard,
     borderRadius: 18,
-    padding: 16,
+    padding: 15,
     borderWidth: 1,
     borderColor: Colors.border,
   },
@@ -346,7 +347,7 @@ const styles = StyleSheet.create({
   payTime: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted },
   payRight: { alignItems: 'flex-end', gap: 5 },
   payUsdc: { fontFamily: Fonts.bold, fontSize: 15, color: Colors.textPrimary },
-  payUsdcGreen: { color: Colors.green },
+  payUsdcGreen: { color: Colors.emerald },
   onChainRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   txPill: { borderRadius: 999, paddingHorizontal: 10, paddingVertical: 3 },
   txPillText: { fontFamily: Fonts.semiBold, fontSize: 11 },
@@ -371,10 +372,10 @@ const styles = StyleSheet.create({
   },
   emptyCta: {
     marginTop: 6,
-    backgroundColor: Colors.accent,
+    backgroundColor: Colors.emerald,
     paddingHorizontal: 20,
     paddingVertical: 11,
     borderRadius: 12,
   },
-  emptyCtaText: { fontFamily: Fonts.bold, fontSize: 14, color: '#FFFFFF' },
+  emptyCtaText: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.textOnAccent },
 });
