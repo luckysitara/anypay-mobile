@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, useEffect } from 'react';
 import {
   View,
   Text,
@@ -18,6 +18,8 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
+import { useRoute, RouteProp } from '@react-navigation/native';
+import type { RootTabParamList } from '../../App';
 import { Colors, Gradients, Shadows } from '../theme/colors';
 import { Fonts } from '../theme/typography';
 import { ReceiptModal } from '../components/ReceiptModal';
@@ -29,6 +31,8 @@ import {
 import {
   FIAT_CURRENCIES,
   Payment,
+  USDC_MINT_BY_CLUSTER,
+  WalletToken,
   formatFiatAmount,
   formatTokenQty,
 } from '../types';
@@ -36,8 +40,10 @@ import {
   isValidSolanaAddress,
   shortenAddress,
   signAndSendTransfer,
+  signAndSendSwapPayment,
 } from '../services/wallet';
 import { KNOWN_MINTS, NATIVE_SOL_MINT } from '../services/solana';
+import { getJupiterQuote, JupiterQuoteResponse } from '../services/jupiter';
 
 interface ParsedSolanaPay {
   recipient: string;
@@ -92,17 +98,18 @@ function parsePaymentInput(rawData: string): ParsedSolanaPay | null {
 }
 
 export function PayScreen() {
+  const route = useRoute<RouteProp<RootTabParamList, 'Pay'>>();
   const tokens = useAppStore((s) => s.customerTokens);
   const payments = useAppStore((s) => s.payments);
   const walletSession = useAppStore((s) => s.walletSession);
   const settings = useAppStore((s) => s.settings);
   const rates = useAppStore((s) => s.rates);
+  const marketPrices = useAppStore((s) => s.marketPrices);
   const selectedCurrency = useAppStore((s) => s.selectedCurrency);
   const isConnecting = useAppStore((s) => s.isConnectingWallet);
 
   const connectRealWallet = useAppStore((s) => s.connectRealWallet);
-  const refreshTokens = useAppStore((s) => s.refreshTokens);
-  const refreshOnChainActivity = useAppStore((s) => s.refreshOnChainActivity);
+  const refreshAll = useAppStore((s) => s.refreshAll);
   const addPayment = useAppStore((s) => s.addPayment);
 
   const [permission, requestPermission] = useCameraPermissions();
@@ -111,14 +118,21 @@ export function PayScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [paying, setPaying] = useState(false);
 
-  // Unified Pay form state (works for both QR scan & direct send)
+  // Unified Pay form state
   const [recipient, setRecipient] = useState('');
   const [merchantLabel, setMerchantLabel] = useState('');
   const [amountInput, setAmountInput] = useState('');
   const [memoInput, setMemoInput] = useState('');
   const [referenceKey, setReferenceKey] = useState('');
-  const [lockedSplMint, setLockedSplMint] = useState<string | null>(null);
-  const [selectedMint, setSelectedMint] = useState<string>(NATIVE_SOL_MINT);
+  /** Requested output token mint (set when scanning a Solana Pay spl-token QR) */
+  const [requestedMint, setRequestedMint] = useState<string | null>(null);
+  /** Token the user chooses to pay FROM (enables Jupiter Swap-to-Pay when different from requestedMint!) */
+  const [payWithMint, setPayWithMint] = useState<string>(NATIVE_SOL_MINT);
+
+  // Live Jupiter Quote state (for cross-token Pay-With-Any-Token on Mainnet)
+  const [jupQuote, setJupQuote] = useState<JupiterQuoteResponse | null>(null);
+  const [loadingQuote, setLoadingQuote] = useState(false);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
 
   const [receiptPayment, setReceiptPayment] = useState<Payment | null>(null);
 
@@ -127,7 +141,44 @@ export function PayScreen() {
     [tokens]
   );
 
-  // Real recent sent recipients (deduplicated)
+  // Always offer SOL & USDC options even if wallet balances haven't loaded yet
+  const selectableTokens: WalletToken[] = useMemo(() => {
+    if (sortedTokens.length > 0) return sortedTokens;
+    const usdcMint = USDC_MINT_BY_CLUSTER[settings.cluster];
+    return [
+      {
+        symbol: 'SOL',
+        name: 'Solana',
+        mintAddress: NATIVE_SOL_MINT,
+        logoUri: KNOWN_MINTS[NATIVE_SOL_MINT].logoUri,
+        decimals: 9,
+        isNative: true,
+        balance: 0,
+        usdPrice: marketPrices.SOL?.usdPrice ?? 0,
+        usdBalance: 0,
+        change24hPct: marketPrices.SOL?.change24hPct ?? 0,
+        safetyStatus: 'verified_safe',
+        safetySummary: 'Native SOL',
+        isSeekerGenesisToken: false,
+      },
+      {
+        symbol: 'USDC',
+        name: KNOWN_MINTS[usdcMint]?.name ?? 'USD Coin',
+        mintAddress: usdcMint,
+        logoUri: KNOWN_MINTS[usdcMint]?.logoUri ?? '',
+        decimals: 6,
+        isNative: false,
+        balance: 0,
+        usdPrice: 1,
+        usdBalance: 0,
+        change24hPct: 0,
+        safetyStatus: 'verified_safe',
+        safetySummary: 'USDC',
+        isSeekerGenesisToken: false,
+      },
+    ];
+  }, [sortedTokens, settings.cluster, marketPrices]);
+
   const recentRecipients = useMemo(() => {
     const seen = new Set<string>();
     const list: Array<{ address: string; label: string }> = [];
@@ -144,40 +195,7 @@ export function PayScreen() {
     return list;
   }, [payments]);
 
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    try {
-      await refreshTokens();
-    } finally {
-      setRefreshing(false);
-    }
-  }, [refreshTokens]);
-
-  const applyParsedPayment = (parsed: ParsedSolanaPay) => {
-    setRecipient(parsed.recipient);
-    setMerchantLabel(parsed.label ?? '');
-    if (parsed.amount) setAmountInput(parsed.amount);
-    if (parsed.message || parsed.memo) setMemoInput(parsed.message || parsed.memo || '');
-    setReferenceKey(parsed.reference ?? '');
-    if (parsed.splToken) {
-      setLockedSplMint(parsed.splToken);
-      setSelectedMint(parsed.splToken);
-    } else {
-      setLockedSplMint(null);
-      setSelectedMint(NATIVE_SOL_MINT);
-    }
-  };
-
-  const clearForm = () => {
-    setRecipient('');
-    setMerchantLabel('');
-    setAmountInput('');
-    setMemoInput('');
-    setReferenceKey('');
-    setLockedSplMint(null);
-  };
-
-  const openScanner = async () => {
+  const openScanner = useCallback(async () => {
     Keyboard.dismiss();
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     if (!permission?.granted) {
@@ -192,6 +210,57 @@ export function PayScreen() {
     }
     setScanning(false);
     setScannerOpen(true);
+  }, [permission?.granted, requestPermission]);
+
+  // Auto-open camera when navigated from Home "Scan & Pay" or TopBar QR icon
+  useEffect(() => {
+    if (route.params?.autoScan && route.params?.scanNonce) {
+      openScanner();
+    }
+  }, [route.params?.scanNonce]);
+
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await refreshAll();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [refreshAll]);
+
+  const applyParsedPayment = (parsed: ParsedSolanaPay) => {
+    setRecipient(parsed.recipient);
+    setMerchantLabel(parsed.label ?? '');
+    if (parsed.amount) setAmountInput(parsed.amount);
+    if (parsed.message || parsed.memo) setMemoInput(parsed.message || parsed.memo || '');
+    setReferenceKey(parsed.reference ?? '');
+    if (parsed.splToken) {
+      setRequestedMint(parsed.splToken);
+      // Default to paying with the same token if owned, otherwise first funded token (e.g. SOL -> USDC via Jupiter!)
+      const hasSame = sortedTokens.some(
+        (t) => t.mintAddress === parsed.splToken && t.balance > 0
+      );
+      if (hasSame) {
+        setPayWithMint(parsed.splToken);
+      } else {
+        const funded = sortedTokens.find((t) => t.balance > 0);
+        setPayWithMint(funded ? funded.mintAddress : parsed.splToken);
+      }
+    } else {
+      setRequestedMint(null);
+      setPayWithMint(NATIVE_SOL_MINT);
+    }
+  };
+
+  const clearForm = () => {
+    setRecipient('');
+    setMerchantLabel('');
+    setAmountInput('');
+    setMemoInput('');
+    setReferenceKey('');
+    setRequestedMint(null);
+    setJupQuote(null);
+    setQuoteError(null);
   };
 
   const handlePaste = async () => {
@@ -223,60 +292,126 @@ export function PayScreen() {
     }
   };
 
-  const activeMint = lockedSplMint ?? selectedMint;
-  const activeTokenInfo = useMemo(() => {
-    const owned = sortedTokens.find((t) => t.mintAddress === activeMint);
-    if (owned) {
-      return {
-        symbol: owned.symbol,
-        decimals: owned.decimals,
-        isNative: owned.isNative,
-        mintAddress: owned.mintAddress,
-        balance: owned.balance,
-        usdPrice: owned.usdPrice,
-        isOwned: true,
-      };
-    }
-    const known = KNOWN_MINTS[activeMint];
-    const isNative = !activeMint || activeMint === NATIVE_SOL_MINT;
+  const outputMint = requestedMint ?? payWithMint;
+  const isCrossTokenSwap =
+    Boolean(requestedMint) &&
+    payWithMint !== requestedMint &&
+    settings.cluster === 'mainnet-beta';
+
+  const payTokenInfo = useMemo(() => {
+    const found = selectableTokens.find((t) => t.mintAddress === payWithMint);
+    if (found) return found;
+    const known = KNOWN_MINTS[payWithMint];
     return {
-      symbol: isNative ? 'SOL' : (known?.symbol ?? activeMint.slice(0, 4).toUpperCase()),
-      decimals: isNative ? 9 : known?.decimals,
-      isNative,
-      mintAddress: isNative ? NATIVE_SOL_MINT : activeMint,
+      symbol: known?.symbol ?? payWithMint.slice(0, 4).toUpperCase(),
+      name: known?.name ?? 'SPL Token',
+      mintAddress: payWithMint,
+      logoUri: known?.logoUri ?? '',
+      decimals: known?.decimals ?? 6,
+      isNative: payWithMint === NATIVE_SOL_MINT,
       balance: 0,
-      usdPrice: isNative ? 0 : known?.symbol === 'USDC' || known?.symbol === 'USDT' ? 1 : 0,
-      isOwned: false,
+      usdPrice: 0,
+      usdBalance: 0,
+      change24hPct: 0,
+      safetyStatus: 'caution' as const,
+      safetySummary: '',
+      isSeekerGenesisToken: false,
     };
-  }, [activeMint, sortedTokens]);
+  }, [payWithMint, selectableTokens]);
+
+  const outputTokenSymbol = useMemo(() => {
+    if (outputMint === NATIVE_SOL_MINT) return 'SOL';
+    return KNOWN_MINTS[outputMint]?.symbol ?? outputMint.slice(0, 4).toUpperCase();
+  }, [outputMint]);
+
+  const outputDecimals = useMemo(() => {
+    if (outputMint === NATIVE_SOL_MINT) return 9;
+    return KNOWN_MINTS[outputMint]?.decimals ?? 6;
+  }, [outputMint]);
+
+  const numericAmount = parseFloat(amountInput) || 0;
+
+  // Fetch live Jupiter ExactOut quote when paying a merchant's requested token with a different asset!
+  useEffect(() => {
+    if (!isCrossTokenSwap || numericAmount <= 0) {
+      setJupQuote(null);
+      setQuoteError(null);
+      setLoadingQuote(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingQuote(true);
+    setQuoteError(null);
+
+    const timer = setTimeout(async () => {
+      try {
+        const outBaseUnits = String(
+          Math.round(numericAmount * Math.pow(10, outputDecimals))
+        );
+        const quote = await getJupiterQuote({
+          inputMint: payWithMint,
+          outputMint: outputMint,
+          amountBaseUnits: outBaseUnits,
+          swapMode: 'ExactOut',
+          slippageBps: 75,
+        });
+        if (!cancelled) {
+          setJupQuote(quote);
+          setLoadingQuote(false);
+        }
+      } catch (err: any) {
+        if (!cancelled) {
+          setJupQuote(null);
+          setQuoteError(err?.message || 'Unable to fetch live Jupiter quote');
+          setLoadingQuote(false);
+        }
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isCrossTokenSwap, numericAmount, payWithMint, outputMint, outputDecimals]);
+
+  const estimatedInputFromQuote = useMemo(() => {
+    if (!jupQuote) return 0;
+    return Number(jupQuote.inAmount) / Math.pow(10, payTokenInfo.decimals);
+  }, [jupQuote, payTokenInfo.decimals]);
 
   const recipientTrimmed = recipient.trim();
   const recipientValid = isValidSolanaAddress(recipientTrimmed);
-  const numericAmount = parseFloat(amountInput) || 0;
   const usdValue =
-    activeTokenInfo.symbol === 'USDC' || activeTokenInfo.symbol === 'USDT'
+    outputTokenSymbol === 'USDC' || outputTokenSymbol === 'USDT'
       ? numericAmount
-      : numericAmount * activeTokenInfo.usdPrice;
+      : numericAmount * (payTokenInfo.usdPrice || marketPrices[outputTokenSymbol]?.usdPrice || 0);
   const activeFiatRate = getActiveRatePerUsdc(rates, selectedCurrency);
-  const fiatValue = usdValue * activeFiatRate;
+  const fiatValue = activeFiatRate > 0 ? usdValue * activeFiatRate : 0;
+
+  const requiredInputAmount = isCrossTokenSwap ? estimatedInputFromQuote : numericAmount;
   const insufficientBalance =
-    walletSession.connected && activeTokenInfo.isOwned && numericAmount > activeTokenInfo.balance;
+    walletSession.connected &&
+    sortedTokens.length > 0 &&
+    requiredInputAmount > 0 &&
+    requiredInputAmount > payTokenInfo.balance;
 
   const canPay =
     walletSession.connected &&
     recipientValid &&
     numericAmount > 0 &&
     !insufficientBalance &&
-    !paying;
+    !paying &&
+    (!isCrossTokenSwap || (Boolean(jupQuote) && !loadingQuote));
 
   const handleSetMax = () => {
-    if (!activeTokenInfo.isOwned) return;
+    if (isCrossTokenSwap) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const maxVal = activeTokenInfo.isNative
-      ? Math.max(activeTokenInfo.balance - 0.001, 0)
-      : activeTokenInfo.balance;
+    const maxVal = payTokenInfo.isNative
+      ? Math.max(payTokenInfo.balance - 0.001, 0)
+      : payTokenInfo.balance;
     setAmountInput(
-      maxVal > 0 ? String(Number(maxVal.toFixed(Math.min(activeTokenInfo.decimals ?? 6, 6)))) : '0'
+      maxVal > 0 ? String(Number(maxVal.toFixed(Math.min(payTokenInfo.decimals, 6)))) : '0'
     );
   };
 
@@ -292,18 +427,30 @@ export function PayScreen() {
 
     setPaying(true);
     try {
-      const splMint = activeTokenInfo.isNative ? undefined : activeTokenInfo.mintAddress;
-      const result = await signAndSendTransfer({
-        cluster: settings.cluster,
-        recipientBase58: recipientTrimmed,
-        uiAmount: numericAmount,
-        splMint,
-        decimals: activeTokenInfo.decimals,
-        referenceBase58: referenceKey || undefined,
-        memo: memoInput.trim() || undefined,
-        authToken: walletSession.authToken || undefined,
-        customRpcUrl: settings.customRpcUrl,
-      });
+      let result;
+      if (isCrossTokenSwap && jupQuote) {
+        result = await signAndSendSwapPayment({
+          cluster: settings.cluster,
+          recipientBase58: recipientTrimmed,
+          outputMint,
+          quoteResponse: jupQuote,
+          authToken: walletSession.authToken || undefined,
+          customRpcUrl: settings.customRpcUrl,
+        });
+      } else {
+        const splMint = payTokenInfo.isNative ? undefined : payTokenInfo.mintAddress;
+        result = await signAndSendTransfer({
+          cluster: settings.cluster,
+          recipientBase58: recipientTrimmed,
+          uiAmount: numericAmount,
+          splMint,
+          decimals: payTokenInfo.decimals,
+          referenceBase58: referenceKey || undefined,
+          memo: memoInput.trim() || undefined,
+          authToken: walletSession.authToken || undefined,
+          customRpcUrl: settings.customRpcUrl,
+        });
+      }
 
       if (result.success) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -315,9 +462,11 @@ export function PayScreen() {
           merchantAddress: recipientTrimmed,
           fiatAmount: fiatValue > 0 ? Number(fiatValue.toFixed(2)) : usdValue,
           fiatCurrency: fiatValue > 0 ? selectedCurrency : FIAT_CURRENCIES[0],
-          exchangeRatePerUsdc: activeFiatRate,
-          tokenSymbol: activeTokenInfo.symbol,
-          mintAddress: splMint,
+          exchangeRatePerUsdc: activeFiatRate || 1,
+          tokenSymbol: isCrossTokenSwap
+            ? `${payTokenInfo.symbol}→${outputTokenSymbol}`
+            : payTokenInfo.symbol,
+          mintAddress: outputMint === NATIVE_SOL_MINT ? undefined : outputMint,
           tokenAmount: numericAmount,
           totalUsdcAmount: usdValue,
           note: memoInput.trim(),
@@ -330,8 +479,7 @@ export function PayScreen() {
         addPayment(paymentRecord);
         clearForm();
         setReceiptPayment(paymentRecord);
-        refreshTokens();
-        refreshOnChainActivity();
+        refreshAll();
       } else {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
         Alert.alert('Payment Failed', result.error || 'Transaction was not completed.');
@@ -362,7 +510,7 @@ export function PayScreen() {
           />
         }
       >
-        {/* Top Instant Actions Bar (Clean, compact — NO giant wireframe scan box!) */}
+        {/* Compact Action Row */}
         <View style={styles.quickActionRow}>
           <Pressable
             onPress={openScanner}
@@ -374,7 +522,7 @@ export function PayScreen() {
               end={{ x: 1, y: 0 }}
               style={styles.scanPillBtn}
             >
-              <ScanIcon size={19} color={Colors.textOnAccent} />
+              <ScanIcon size={19} color="#FFFFFF" />
               <Text style={styles.scanPillText}>Scan QR Code</Text>
             </LinearGradient>
           </Pressable>
@@ -383,12 +531,12 @@ export function PayScreen() {
             onPress={handlePaste}
             style={({ pressed }) => [styles.pastePillBtn, pressed && { opacity: 0.78 }]}
           >
-            <CopyIcon size={17} color={Colors.emerald} />
+            <CopyIcon size={17} color={Colors.emeraldDark} />
             <Text style={styles.pastePillText}>Paste</Text>
           </Pressable>
         </View>
 
-        {/* Recent Sent Recipients (only shown when real history exists) */}
+        {/* Recent Sent Recipients */}
         {recentRecipients.length > 0 ? (
           <View style={styles.recentBlock}>
             <Text style={styles.blockLabel}>Recent Recipients</Text>
@@ -404,7 +552,7 @@ export function PayScreen() {
                     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                     setRecipient(r.address);
                     setMerchantLabel(r.label);
-                    setLockedSplMint(null);
+                    setRequestedMint(null);
                     setReferenceKey('');
                   }}
                   style={({ pressed }) => [styles.recentChip, pressed && { opacity: 0.75 }]}
@@ -427,7 +575,7 @@ export function PayScreen() {
         <View style={styles.payCard}>
           <View style={styles.cardHeader}>
             <Text style={styles.cardTitle}>
-              {merchantLabel ? `Pay ${merchantLabel}` : 'Send Payment'}
+              {merchantLabel ? `Pay ${merchantLabel}` : 'Send & Pay'}
             </Text>
             {recipient || amountInput ? (
               <Pressable
@@ -461,7 +609,7 @@ export function PayScreen() {
                   } else {
                     setRecipient(t);
                     setReferenceKey('');
-                    setLockedSplMint(null);
+                    setRequestedMint(null);
                   }
                 }}
                 placeholder="Solana address or solana:... link"
@@ -474,7 +622,7 @@ export function PayScreen() {
                 style={({ pressed }) => [styles.inlineIconBtn, pressed && { opacity: 0.65 }]}
                 hitSlop={6}
               >
-                <ScanIcon size={17} color={Colors.emerald} />
+                <ScanIcon size={17} color={Colors.emeraldDark} />
               </Pressable>
             </View>
             {recipientTrimmed.length > 0 && !recipientValid ? (
@@ -482,79 +630,63 @@ export function PayScreen() {
             ) : null}
           </View>
 
-          {/* Asset Picker */}
+          {/* Pay With Selector (Supports Direct Transfer + Jupiter Swap-to-Pay!) */}
           <View style={styles.fieldGroup}>
             <View style={styles.labelRow}>
               <Text style={styles.fieldLabel}>
-                {lockedSplMint ? 'Requested Asset (Solana Pay)' : 'Pay With'}
+                {requestedMint ? `Pay With (Settles in ${outputTokenSymbol})` : 'Pay With'}
               </Text>
-              {activeTokenInfo.isOwned ? (
-                <Text style={styles.balHint}>
-                  Balance: {formatTokenQty(activeTokenInfo.balance)} {activeTokenInfo.symbol}
-                </Text>
-              ) : null}
+              <Text style={styles.balHint}>
+                Bal: {formatTokenQty(payTokenInfo.balance)} {payTokenInfo.symbol}
+              </Text>
             </View>
 
-            {lockedSplMint ? (
-              <View style={styles.lockedAssetPill}>
-                <Text style={styles.lockedAssetText}>{activeTokenInfo.symbol}</Text>
-                <Text style={styles.lockedAssetMint}>
-                  {shortenAddress(lockedSplMint, 6)}
-                </Text>
-              </View>
-            ) : sortedTokens.length > 0 ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.assetStrip}
-              >
-                {sortedTokens.map((t) => {
-                  const active = selectedMint === t.mintAddress;
-                  return (
-                    <Pressable
-                      key={t.mintAddress}
-                      onPress={() => {
-                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                        setSelectedMint(t.mintAddress);
-                      }}
-                      style={({ pressed }) => [
-                        styles.assetChip,
-                        active && styles.assetChipActive,
-                        pressed && { opacity: 0.78 },
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.assetStrip}
+            >
+              {selectableTokens.map((t) => {
+                const active = payWithMint === t.mintAddress;
+                return (
+                  <Pressable
+                    key={t.mintAddress}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setPayWithMint(t.mintAddress);
+                    }}
+                    style={({ pressed }) => [
+                      styles.assetChip,
+                      active && styles.assetChipActive,
+                      pressed && { opacity: 0.78 },
+                    ]}
+                  >
+                    <Text style={[styles.assetSymbol, active && { color: '#FFFFFF' }]}>
+                      {t.symbol}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.assetBal,
+                        active && { color: 'rgba(255,255,255,0.86)' },
                       ]}
                     >
-                      <Text
-                        style={[
-                          styles.assetSymbol,
-                          active && { color: Colors.textOnAccent },
-                        ]}
-                      >
-                        {t.symbol}
-                      </Text>
-                      <Text
-                        style={[
-                          styles.assetBal,
-                          active && { color: Colors.onEmeraldSecondary },
-                        ]}
-                      >
-                        {formatTokenQty(t.balance)}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            ) : (
-              <Text style={styles.connectHint}>
-                Connect your wallet below to select from your SOL & SPL balances.
-              </Text>
-            )}
+                      {formatTokenQty(t.balance)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
           </View>
 
           {/* Amount Input */}
           <View style={styles.fieldGroup}>
             <View style={styles.labelRow}>
-              <Text style={styles.fieldLabel}>Amount ({activeTokenInfo.symbol})</Text>
-              {activeTokenInfo.isOwned && activeTokenInfo.balance > 0 ? (
+              <Text style={styles.fieldLabel}>
+                {isCrossTokenSwap
+                  ? `Merchant Receives (${outputTokenSymbol})`
+                  : `Amount (${outputTokenSymbol})`}
+              </Text>
+              {!isCrossTokenSwap && payTokenInfo.balance > 0 ? (
                 <Pressable
                   onPress={handleSetMax}
                   style={({ pressed }) => [pressed && { opacity: 0.6 }]}
@@ -580,17 +712,36 @@ export function PayScreen() {
                 returnKeyType="done"
                 selectionColor={Colors.emerald}
               />
-              <Text style={styles.amountTokenTag}>{activeTokenInfo.symbol}</Text>
+              <Text style={styles.amountTokenTag}>{outputTokenSymbol}</Text>
             </View>
+
+            {/* Live Jupiter Quote Preview */}
+            {isCrossTokenSwap && numericAmount > 0 ? (
+              <View style={styles.jupiterBox}>
+                {loadingQuote ? (
+                  <View style={styles.jupRow}>
+                    <ActivityIndicator size="small" color={Colors.violet} />
+                    <Text style={styles.jupText}>Fetching live Jupiter route...</Text>
+                  </View>
+                ) : quoteError ? (
+                  <Text style={styles.errorText}>{quoteError}</Text>
+                ) : jupQuote ? (
+                  <Text style={styles.jupText}>
+                    Jupiter Swap: ~{formatTokenQty(estimatedInputFromQuote)} {payTokenInfo.symbol} →{' '}
+                    {formatTokenQty(numericAmount)} {outputTokenSymbol}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
 
             {insufficientBalance ? (
               <Text style={styles.errorText}>
-                Insufficient {activeTokenInfo.symbol} balance
+                Insufficient {payTokenInfo.symbol} balance
               </Text>
             ) : usdValue > 0 ? (
               <Text style={styles.fiatPreview}>
                 ≈ ${usdValue.toFixed(2)} USD
-                {selectedCurrency.code !== 'USD'
+                {selectedCurrency.code !== 'USD' && fiatValue > 0
                   ? ` · ${formatFiatAmount(selectedCurrency, fiatValue)}`
                   : ''}
               </Text>
@@ -614,11 +765,17 @@ export function PayScreen() {
           {/* Summary */}
           <View style={styles.summaryRowBox}>
             <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>Execution</Text>
+              <Text style={styles.summaryVal}>
+                {isCrossTokenSwap ? 'Jupiter Swap v1 (Atomic)' : 'Direct Solana Transfer'}
+              </Text>
+            </View>
+            <View style={styles.summaryRow}>
               <Text style={styles.summaryLabel}>Network</Text>
               <Text
                 style={[
                   styles.summaryVal,
-                  { color: settings.cluster === 'devnet' ? Colors.amber : Colors.emerald },
+                  { color: settings.cluster === 'devnet' ? Colors.amber : Colors.emeraldDark },
                 ]}
               >
                 Solana {settings.cluster === 'devnet' ? 'Devnet' : 'Mainnet'}
@@ -647,7 +804,7 @@ export function PayScreen() {
                 style={styles.payCta}
               >
                 {isConnecting ? (
-                  <ActivityIndicator color={Colors.textOnAccent} />
+                  <ActivityIndicator color="#FFFFFF" />
                 ) : (
                   <Text style={styles.payCtaText}>Connect Wallet to Pay</Text>
                 )}
@@ -667,18 +824,17 @@ export function PayScreen() {
               >
                 {paying ? (
                   <View style={styles.ctaInner}>
-                    <ActivityIndicator color={Colors.textOnAccent} size="small" />
+                    <ActivityIndicator color="#FFFFFF" size="small" />
                     <Text style={styles.payCtaText}>Confirming on Solana...</Text>
                   </View>
                 ) : (
                   <View style={styles.ctaInner}>
-                    <SendIcon
-                      size={17}
-                      color={canPay ? Colors.textOnAccent : Colors.textMuted}
-                    />
+                    <SendIcon size={17} color={canPay ? '#FFFFFF' : Colors.textMuted} />
                     <Text style={[styles.payCtaText, !canPay && { color: Colors.textMuted }]}>
                       {numericAmount > 0
-                        ? `Pay ${formatTokenQty(numericAmount)} ${activeTokenInfo.symbol}`
+                        ? isCrossTokenSwap
+                          ? `Swap & Pay ${formatTokenQty(numericAmount)} ${outputTokenSymbol}`
+                          : `Pay ${formatTokenQty(numericAmount)} ${outputTokenSymbol}`
                         : 'Enter Recipient & Amount'}
                     </Text>
                   </View>
@@ -742,7 +898,7 @@ const styles = StyleSheet.create({
     gap: 8,
     ...Shadows.glow,
   },
-  scanPillText: { fontFamily: Fonts.bold, fontSize: 15, color: Colors.textOnAccent },
+  scanPillText: { fontFamily: Fonts.bold, fontSize: 15, color: '#FFFFFF' },
   pastePillBtn: {
     width: 106,
     height: 50,
@@ -754,6 +910,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
+    ...Shadows.soft,
   },
   pastePillText: { fontFamily: Fonts.semiBold, fontSize: 14, color: Colors.textPrimary },
 
@@ -781,7 +938,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  recentAvatarText: { fontFamily: Fonts.bold, fontSize: 11, color: Colors.emerald },
+  recentAvatarText: { fontFamily: Fonts.bold, fontSize: 11, color: Colors.emeraldDark },
   recentName: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.textPrimary, flexShrink: 1 },
 
   payCard: {
@@ -795,7 +952,7 @@ const styles = StyleSheet.create({
   },
   cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   cardTitle: { fontFamily: Fonts.bold, fontSize: 18, color: Colors.textPrimary },
-  clearText: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.emerald },
+  clearText: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.emeraldDark },
 
   fieldGroup: { gap: 7 },
   labelRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
@@ -804,7 +961,7 @@ const styles = StyleSheet.create({
   maxLink: {
     fontFamily: Fonts.bold,
     fontSize: 11,
-    color: Colors.emerald,
+    color: Colors.emeraldDark,
     backgroundColor: Colors.emeraldBg,
     paddingHorizontal: 9,
     paddingVertical: 3,
@@ -853,19 +1010,6 @@ const styles = StyleSheet.create({
   assetChipActive: { backgroundColor: Colors.emerald, borderColor: Colors.emerald },
   assetSymbol: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.textPrimary },
   assetBal: { fontFamily: Fonts.regular, fontSize: 11, color: Colors.textMuted },
-  connectHint: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted },
-
-  lockedAssetPill: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    backgroundColor: Colors.emeraldBg,
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  lockedAssetText: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.emerald },
-  lockedAssetMint: { fontFamily: Fonts.mono, fontSize: 11, color: Colors.textSecondary },
 
   amountBox: {
     flexDirection: 'row',
@@ -888,12 +1032,20 @@ const styles = StyleSheet.create({
   amountTokenTag: {
     fontFamily: Fonts.bold,
     fontSize: 14,
-    color: Colors.emerald,
+    color: Colors.emeraldDark,
     backgroundColor: Colors.emeraldBg,
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 10,
   },
+  jupiterBox: {
+    backgroundColor: Colors.violetBg,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  jupRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  jupText: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.violet },
   fiatPreview: { fontFamily: Fonts.medium, fontSize: 12, color: Colors.textSecondary },
 
   noteInput: {
@@ -925,13 +1077,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   ctaInner: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  payCtaText: { fontFamily: Fonts.bold, fontSize: 16, color: Colors.textOnAccent },
+  payCtaText: { fontFamily: Fonts.bold, fontSize: 16, color: '#FFFFFF' },
 
   cameraContainer: { flex: 1, backgroundColor: '#000' },
   camera: { flex: 1 },
   cameraOverlay: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
   cameraFrame: { width: 240, height: 240, position: 'relative' },
-  camCorner: { position: 'absolute', width: 40, height: 40, borderColor: Colors.emerald },
+  camCorner: { position: 'absolute', width: 40, height: 40, borderColor: Colors.solanaGreen },
   camTL: { top: 0, left: 0, borderTopWidth: 3.5, borderLeftWidth: 3.5, borderTopLeftRadius: 10 },
   camTR: { top: 0, right: 0, borderTopWidth: 3.5, borderRightWidth: 3.5, borderTopRightRadius: 10 },
   camBL: { bottom: 0, left: 0, borderBottomWidth: 3.5, borderLeftWidth: 3.5, borderBottomLeftRadius: 10 },
@@ -944,9 +1096,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: 'rgba(11,13,18,0.82)',
+    backgroundColor: 'rgba(17,24,39,0.82)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.22)',
+    borderColor: 'rgba(255,255,255,0.25)',
     borderRadius: 24,
     paddingHorizontal: 26,
     paddingVertical: 13,

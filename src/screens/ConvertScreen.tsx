@@ -102,10 +102,12 @@ export function ConvertScreen() {
   }, [direction, usdEquivalent, fiatPerUsdc, tokenUsdPrice]);
 
   const unitRateText = useMemo(() => {
-    if (tokenUsdPrice <= 0) return 'Fetching live rate...';
+    if (tokenUsdPrice <= 0 || fiatPerUsdc <= 0) {
+      return isRefreshingRates ? 'Loading live CoinGecko Pro rate...' : 'Pull down to load live rate';
+    }
     const oneTokenInFiat = tokenUsdPrice * fiatPerUsdc;
     return `1 ${selectedCrypto} ≈ ${formatFiatAmount(selectedFiat, oneTokenInFiat)}`;
-  }, [selectedCrypto, selectedFiat, tokenUsdPrice, fiatPerUsdc]);
+  }, [selectedCrypto, selectedFiat, tokenUsdPrice, fiatPerUsdc, isRefreshingRates]);
 
   const handleFlip = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -461,7 +463,7 @@ const styles = StyleSheet.create({
   },
   fiatChipActive: { backgroundColor: Colors.violetBg, borderColor: Colors.violet },
   fiatText: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.textSecondary },
-  fiatTextActive: { color: '#C4B5FD', fontFamily: Fonts.bold },
+  fiatTextActive: { color: Colors.violet, fontFamily: Fonts.bold },
 
   calcStack: { position: 'relative', gap: 10 },
   ioCard: {
@@ -474,8 +476,8 @@ const styles = StyleSheet.create({
     ...Shadows.soft,
   },
   ioOutputCard: {
-    borderColor: 'rgba(22,224,141,0.24)',
-    backgroundColor: '#121E1B',
+    borderColor: 'rgba(9,190,116,0.30)',
+    backgroundColor: '#EBFBF3',
   },
   ioTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   ioLabel: { fontFamily: Fonts.medium, fontSize: 12, color: Colors.textSecondary },
@@ -500,7 +502,7 @@ const styles = StyleSheet.create({
   outputValue: {
     fontFamily: Fonts.extraBold,
     fontSize: 34,
-    color: Colors.emerald,
+    color: Colors.emeraldDark,
     letterSpacing: -0.5,
   },
   unitRateLine: { fontFamily: Fonts.mono, fontSize: 12, color: Colors.textSecondary, marginTop: 2 },

@@ -112,6 +112,7 @@ export function ChargeScreen() {
   const totalFiat = subtotalFiat + tipFiat;
   const ratePerUsdc = getActiveRatePerUsdc(rates, selectedCurrency);
   const totalUsdc = ratePerUsdc > 0 ? totalFiat / ratePerUsdc : 0;
+  const hasLiveRate = ratePerUsdc > 0;
 
   const presets = PRESETS_BY_CURRENCY[selectedCurrency.code] ?? PRESETS_BY_CURRENCY.USD;
   const recipientAddress = settings.merchantWalletAddress.trim() || walletSession.publicKeyBase58;
@@ -487,10 +488,13 @@ export function ChargeScreen() {
           </View>
 
           <View style={styles.usdcSubRow}>
-            <Text style={styles.usdcPillText}>≈ {totalUsdc.toFixed(2)} USDC</Text>
+            <Text style={styles.usdcPillText}>
+              {hasLiveRate ? `≈ ${totalUsdc.toFixed(2)} USDC` : 'Waiting for live rate...'}
+            </Text>
             <Text style={styles.rateInline}>
-              1 USDC = {selectedCurrency.symbol}
-              {ratePerUsdc.toFixed(2)}
+              {hasLiveRate
+                ? `1 USDC = ${selectedCurrency.symbol}${ratePerUsdc.toFixed(2)}`
+                : 'Offline'}
             </Text>
           </View>
         </Pressable>
@@ -598,22 +602,31 @@ export function ChargeScreen() {
 
         {/* Charge CTA */}
         <Pressable
-          disabled={totalFiat <= 0}
+          disabled={totalFiat <= 0 || !hasLiveRate}
           onPress={handleCharge}
-          style={({ pressed }) => [pressed && totalFiat > 0 && { opacity: 0.88 }]}
+          style={({ pressed }) => [pressed && totalFiat > 0 && hasLiveRate && { opacity: 0.88 }]}
         >
           <LinearGradient
             colors={
-              totalFiat > 0 ? [...Gradients.accent] : [Colors.bgCardLight, Colors.bgCardLight]
+              totalFiat > 0 && hasLiveRate
+                ? [...Gradients.accent]
+                : [Colors.bgCardLight, Colors.bgCardLight]
             }
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 0 }}
-            style={[styles.chargeBtn, totalFiat <= 0 && styles.chargeBtnOff]}
+            style={[styles.chargeBtn, (totalFiat <= 0 || !hasLiveRate) && styles.chargeBtnOff]}
           >
-            <Text style={[styles.chargeBtnText, totalFiat <= 0 && { color: Colors.textMuted }]}>
-              {totalFiat > 0
-                ? `Charge ${formatFiatAmount(selectedCurrency, totalFiat)}`
-                : 'Enter amount'}
+            <Text
+              style={[
+                styles.chargeBtnText,
+                (totalFiat <= 0 || !hasLiveRate) && { color: Colors.textMuted },
+              ]}
+            >
+              {!hasLiveRate
+                ? 'Connect internet for live rates'
+                : totalFiat > 0
+                  ? `Charge ${formatFiatAmount(selectedCurrency, totalFiat)}`
+                  : 'Enter amount'}
             </Text>
           </LinearGradient>
         </Pressable>

@@ -4,7 +4,7 @@ import React, { useEffect } from 'react';
 import { View, Text, StyleSheet, StatusBar, Pressable, Modal } from 'react-native';
 import {
   NavigationContainer,
-  DarkTheme,
+  DefaultTheme,
   createNavigationContainerRef,
 } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
@@ -47,7 +47,7 @@ SplashScreen.preventAutoHideAsync();
 
 export type RootTabParamList = {
   Home: undefined;
-  Pay: undefined;
+  Pay: { autoScan?: boolean; scanNonce?: number } | undefined;
   Charge: undefined;
   Convert: undefined;
   Activity: undefined;
@@ -57,9 +57,9 @@ const Tab = createBottomTabNavigator<RootTabParamList>();
 const navigationRef = createNavigationContainerRef<RootTabParamList>();
 
 const AppTheme = {
-  ...DarkTheme,
+  ...DefaultTheme,
   colors: {
-    ...DarkTheme.colors,
+    ...DefaultTheme.colors,
     background: Colors.bg,
     card: Colors.bgCard,
     border: Colors.border,
@@ -79,7 +79,7 @@ function TopBar() {
     <View style={[styles.topBar, { paddingTop: insets.top + 8 }]}>
       <View style={styles.brandRow}>
         <AnyPayLogo size={34} />
-        <View>
+        <View style={{ flex: 1 }}>
           <Text style={styles.greeting} numberOfLines={1}>
             Hi, {merchantName.trim() || 'AnyPay'}
           </Text>
@@ -107,7 +107,7 @@ function TopBar() {
           onPress={() => {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
             if (navigationRef.isReady()) {
-              navigationRef.navigate('Pay');
+              navigationRef.navigate('Pay', { autoScan: true, scanNonce: Date.now() });
             }
           }}
           style={({ pressed }) => [styles.topIconBtn, pressed && { opacity: 0.7 }]}
@@ -154,7 +154,7 @@ function AppContent() {
 
   return (
     <View style={styles.root}>
-      <StatusBar barStyle="light-content" backgroundColor={Colors.bg} />
+      <StatusBar barStyle="dark-content" backgroundColor={Colors.bg} />
       <TopBar />
       <NavigationContainer ref={navigationRef} theme={AppTheme}>
         <Tab.Navigator

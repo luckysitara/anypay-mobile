@@ -11,6 +11,8 @@ export interface KnownToken {
 
 export const NATIVE_SOL_MINT = 'So11111111111111111111111111111111111111112';
 
+const ENV_MAINNET_RPC = process.env.EXPO_PUBLIC_SOLANA_MAINNET_RPC?.trim() || '';
+
 export const KNOWN_MINTS: Record<string, KnownToken> = {
   [NATIVE_SOL_MINT]: {
     symbol: 'SOL',
@@ -78,9 +80,10 @@ export function getRpcUrl(cluster: Cluster, customRpcUrl?: string): string {
   if (trimmed && /^https?:\/\//i.test(trimmed)) {
     return trimmed;
   }
-  return cluster === 'mainnet-beta'
-    ? 'https://api.mainnet-beta.solana.com'
-    : 'https://api.devnet.solana.com';
+  if (cluster === 'mainnet-beta') {
+    return ENV_MAINNET_RPC || 'https://api.mainnet-beta.solana.com';
+  }
+  return 'https://api.devnet.solana.com';
 }
 
 async function rpcCall(
@@ -95,7 +98,7 @@ async function rpcCall(
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
   });
   if (!res.ok) {
-    throw new Error(`RPC HTTP ${res.status}`);
+    throw new Error(`Solana RPC HTTP ${res.status}`);
   }
   const json = await res.json();
   if (json.error) throw new Error(json.error.message || 'Solana RPC error');
@@ -225,9 +228,6 @@ export interface ReferencePaymentCheck {
   signature: string | null;
 }
 
-/**
- * Checks on-chain for a transaction referencing a Solana Pay `reference` public key.
- */
 export async function checkReferenceOnChain(
   referenceBase58: string,
   cluster: Cluster,

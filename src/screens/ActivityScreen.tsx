@@ -317,7 +317,7 @@ const styles = StyleSheet.create({
   },
   volumeCard: { borderRadius: 22, padding: 22 },
   volLabel: { fontFamily: Fonts.medium, fontSize: 13, color: Colors.onDarkSecondary },
-  volAmount: { fontFamily: Fonts.extraBold, fontSize: 34, color: Colors.emerald, marginTop: 4 },
+  volAmount: { fontFamily: Fonts.extraBold, fontSize: 34, color: '#FFFFFF', marginTop: 4 },
   volMeta: { fontFamily: Fonts.regular, fontSize: 13, color: Colors.onDarkMuted, marginTop: 4 },
 
   filterRow: { gap: 8 },

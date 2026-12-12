@@ -57,9 +57,11 @@ import {
   shortenAddress,
   signAndSendTransfer,
 } from '../services/wallet';
+import { KNOWN_MINTS, NATIVE_SOL_MINT } from '../services/solana';
 import {
   FIAT_CURRENCIES,
   Payment,
+  USDC_MINT_BY_CLUSTER,
   WalletToken,
   formatFiatAmount,
   formatTokenQty,
@@ -73,6 +75,7 @@ export function HomeScreen() {
   const payments = useAppStore((s) => s.payments);
   const rates = useAppStore((s) => s.rates);
   const marketPrices = useAppStore((s) => s.marketPrices);
+  const networkError = useAppStore((s) => s.networkError);
   const selectedCurrency = useAppStore((s) => s.selectedCurrency);
   const settings = useAppStore((s) => s.settings);
   const hideBalances = useAppStore((s) => s.hideBalances);
@@ -85,8 +88,7 @@ export function HomeScreen() {
   const toggleHideBalances = useAppStore((s) => s.toggleHideBalances);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const refreshTokens = useAppStore((s) => s.refreshTokens);
-  const refreshRates = useAppStore((s) => s.refreshRates);
-  const refreshOnChainActivity = useAppStore((s) => s.refreshOnChainActivity);
+  const refreshAll = useAppStore((s) => s.refreshAll);
   const addPayment = useAppStore((s) => s.addPayment);
 
   const [refreshing, setRefreshing] = useState(false);
@@ -101,7 +103,7 @@ export function HomeScreen() {
 
   // Receive modal state
   const [receiveOpen, setReceiveOpen] = useState(false);
-  const [copiedReceive, setCopiedReceive] = useState(false);
+  const [copiedAddr, setCopiedAddr] = useState(false);
 
   // Receipt modal state
   const [receiptPayment, setReceiptPayment] = useState<Payment | null>(null);
@@ -122,34 +124,75 @@ export function HomeScreen() {
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await Promise.all([refreshTokens(), refreshRates(), refreshOnChainActivity()]);
+    await refreshAll();
     setRefreshing(false);
-  }, [refreshTokens, refreshRates, refreshOnChainActivity]);
+  }, [refreshAll]);
 
   const totalUsd = useMemo(() => tokens.reduce((s, t) => s + t.usdBalance, 0), [tokens]);
   const activeFiatRate = getActiveRatePerUsdc(rates, selectedCurrency);
-  const totalFiat = totalUsd * activeFiatRate;
+  const totalFiat = activeFiatRate > 0 ? totalUsd * activeFiatRate : 0;
 
   const sortedTokens = useMemo(
     () => [...tokens].sort((a, b) => b.usdBalance - a.usdBalance || b.balance - a.balance),
     [tokens]
   );
 
+  // Always offer SOL & USDC in Send modal even if RPC hasn't finished yet
+  const sendableTokens: WalletToken[] = useMemo(() => {
+    if (sortedTokens.length > 0) return sortedTokens;
+    const usdcMint = USDC_MINT_BY_CLUSTER[settings.cluster];
+    const solKnown = KNOWN_MINTS[NATIVE_SOL_MINT];
+    const usdcKnown = KNOWN_MINTS[usdcMint];
+    return [
+      {
+        symbol: 'SOL',
+        name: solKnown.name,
+        mintAddress: NATIVE_SOL_MINT,
+        logoUri: solKnown.logoUri,
+        decimals: 9,
+        isNative: true,
+        balance: 0,
+        usdPrice: marketPrices.SOL?.usdPrice ?? 0,
+        usdBalance: 0,
+        change24hPct: marketPrices.SOL?.change24hPct ?? 0,
+        safetyStatus: 'verified_safe',
+        safetySummary: 'Native SOL',
+        isSeekerGenesisToken: false,
+      },
+      {
+        symbol: 'USDC',
+        name: usdcKnown?.name ?? 'USD Coin',
+        mintAddress: usdcMint,
+        logoUri: usdcKnown?.logoUri ?? '',
+        decimals: 6,
+        isNative: false,
+        balance: 0,
+        usdPrice: 1,
+        usdBalance: 0,
+        change24hPct: 0,
+        safetyStatus: 'verified_safe',
+        safetySummary: 'USDC',
+        isSeekerGenesisToken: false,
+      },
+    ];
+  }, [sortedTokens, settings.cluster, marketPrices]);
+
   const todaySalesUsd = useMemo(() => {
     const startOfDay = new Date();
     startOfDay.setHours(0, 0, 0, 0);
     const cutoff = startOfDay.getTime();
     return payments
-      .filter((p) => p.direction === 'received' && p.status === 'paid' && p.createdAtMillis >= cutoff)
+      .filter(
+        (p) => p.direction === 'received' && p.status === 'paid' && p.createdAtMillis >= cutoff
+      )
       .reduce((s, p) => s + p.totalUsdcAmount, 0);
   }, [payments]);
 
   const latestPayment = payments[0] ?? null;
 
   const selectedSendToken = useMemo(() => {
-    if (sortedTokens.length === 0) return null;
-    return sortedTokens.find((t) => t.mintAddress === sendTokenMint) ?? sortedTokens[0];
-  }, [sortedTokens, sendTokenMint]);
+    return sendableTokens.find((t) => t.mintAddress === sendTokenMint) ?? sendableTokens[0];
+  }, [sendableTokens, sendTokenMint]);
 
   const handleConnect = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -162,8 +205,8 @@ export function HomeScreen() {
       handleConnect();
       return;
     }
-    const chosen = token ?? sortedTokens[0];
-    setSendTokenMint(chosen?.mintAddress ?? '');
+    const chosen = token ?? sendableTokens[0];
+    setSendTokenMint(chosen?.mintAddress ?? NATIVE_SOL_MINT);
     setRecipientInput('');
     setSendAmountInput('');
     setSendMemoInput('');
@@ -183,8 +226,8 @@ export function HomeScreen() {
     if (!walletSession.publicKeyBase58) return;
     await Clipboard.setStringAsync(walletSession.publicKeyBase58);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setCopiedReceive(true);
-    setTimeout(() => setCopiedReceive(false), 1800);
+    setCopiedAddr(true);
+    setTimeout(() => setCopiedAddr(false), 1800);
   };
 
   const handleShareAddress = async () => {
@@ -198,7 +241,10 @@ export function HomeScreen() {
 
   const handlePasteRecipient = async () => {
     const clip = (await Clipboard.getStringAsync()).trim();
-    if (!clip) return;
+    if (!clip) {
+      Alert.alert('Clipboard Empty', 'Copy a Solana wallet address first.');
+      return;
+    }
     const cleaned = clip.toLowerCase().startsWith('solana:')
       ? clip.slice(7).split('?')[0]
       : clip;
@@ -220,14 +266,15 @@ export function HomeScreen() {
   const parsedSendAmount = parseFloat(sendAmountInput) || 0;
   const recipientTrimmed = recipientInput.trim();
   const recipientValid = isValidSolanaAddress(recipientTrimmed);
-  const hasSufficientBalance = selectedSendToken
-    ? parsedSendAmount <= selectedSendToken.balance
-    : false;
+  const insufficientBalance =
+    sortedTokens.length > 0 && selectedSendToken
+      ? parsedSendAmount > selectedSendToken.balance
+      : false;
   const canConfirmSend =
     Boolean(selectedSendToken) &&
     recipientValid &&
     parsedSendAmount > 0 &&
-    hasSufficientBalance &&
+    !insufficientBalance &&
     !sending;
 
   const handleConfirmSend = async () => {
@@ -277,8 +324,7 @@ export function HomeScreen() {
         addPayment(record);
         setSendOpen(false);
         setReceiptPayment(record);
-        refreshTokens();
-        refreshOnChainActivity();
+        refreshAll();
       } else {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
         Alert.alert('Transfer Failed', result.error || 'Transaction was not completed.');
@@ -293,7 +339,7 @@ export function HomeScreen() {
   const openExplorer = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     if (!walletSession.connected || !walletSession.publicKeyBase58) {
-      Alert.alert('Connect Wallet', 'Connect a Solana wallet first to view your address on Solana Explorer.');
+      Alert.alert('Connect Wallet', 'Connect a Solana wallet first to view it on Solana Explorer.');
       return;
     }
     Linking.openURL(getExplorerAddressUrl(walletSession.publicKeyBase58, settings.cluster));
@@ -303,7 +349,7 @@ export function HomeScreen() {
     return ['SOL', 'USDC', 'JUP', 'BONK', 'WIF']
       .map((sym) => ({
         symbol: sym,
-        usdPrice: marketPrices[sym]?.usdPrice ?? (sym === 'USDC' ? 1 : 0),
+        usdPrice: marketPrices[sym]?.usdPrice ?? 0,
         change24hPct: marketPrices[sym]?.change24hPct ?? 0,
       }))
       .filter((m) => m.usdPrice > 0);
@@ -324,7 +370,20 @@ export function HomeScreen() {
           />
         }
       >
-        {/* OPay-Style Emerald Balance Card + Integrated Last Transaction Footer */}
+        {/* Live Network / Connectivity Warning (only shown when offline or RPC fails) */}
+        {networkError ? (
+          <View style={styles.offlineBanner}>
+            <Text style={styles.offlineText}>{networkError}</Text>
+            <Pressable
+              onPress={onRefresh}
+              style={({ pressed }) => [styles.retryPill, pressed && { opacity: 0.75 }]}
+            >
+              <Text style={styles.retryPillText}>Retry</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {/* OPay-Style Light Mode Vibrant Emerald Hero Card */}
         <View style={styles.heroWrap}>
           <LinearGradient
             colors={[...Gradients.emeraldCard]}
@@ -338,9 +397,9 @@ export function HomeScreen() {
                   Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                   toggleHideBalances();
                 }}
-                style={({ pressed }) => [styles.availRow, pressed && { opacity: 0.7 }]}
+                style={({ pressed }) => [styles.availRow, pressed && { opacity: 0.75 }]}
               >
-                <ShieldCheckIcon size={15} color={Colors.onEmeraldPrimary} />
+                <ShieldCheckIcon size={15} color="#FFFFFF" />
                 <Text style={styles.availLabel}>Available Balance</Text>
                 {hideBalances ? (
                   <EyeOffIcon size={15} color={Colors.onEmeraldSecondary} />
@@ -363,7 +422,7 @@ export function HomeScreen() {
                   style={({ pressed }) => [styles.addMoneyPill, pressed && { opacity: 0.8 }]}
                 >
                   {isConnecting ? (
-                    <ActivityIndicator size="small" color={Colors.onEmeraldPrimary} />
+                    <ActivityIndicator size="small" color="#FFFFFF" />
                   ) : (
                     <Text style={styles.addMoneyText}>+ Connect</Text>
                   )}
@@ -390,21 +449,21 @@ export function HomeScreen() {
                   <Text style={styles.emeraldSubText}>
                     {hideBalances
                       ? '••••'
-                      : selectedCurrency.code !== 'USD'
+                      : selectedCurrency.code !== 'USD' && totalFiat > 0
                         ? `≈ ${formatFiatAmount(selectedCurrency, totalFiat)}`
-                        : `${sortedTokens.length} asset${sortedTokens.length === 1 ? '' : 's'} on ${settings.cluster === 'devnet' ? 'Devnet' : 'Mainnet'}`}
+                        : `${sortedTokens.length} asset${sortedTokens.length === 1 ? '' : 's'} · ${settings.cluster === 'devnet' ? 'Devnet' : 'Mainnet'}`}
                   </Text>
                   <Pressable
                     onPress={handleCopyAddress}
-                    style={({ pressed }) => [styles.addrChip, pressed && { opacity: 0.7 }]}
+                    style={({ pressed }) => [styles.addrChip, pressed && { opacity: 0.75 }]}
                   >
                     <Text style={styles.addrChipText}>
                       {shortenAddress(walletSession.publicKeyBase58, 4)}
                     </Text>
-                    {copiedReceive ? (
-                      <CheckIcon size={12} color={Colors.onEmeraldPrimary} />
+                    {copiedAddr ? (
+                      <CheckIcon size={12} color="#FFFFFF" />
                     ) : (
-                      <CopyIcon size={12} color={Colors.onEmeraldPrimary} />
+                      <CopyIcon size={12} color="#FFFFFF" />
                     )}
                   </Pressable>
                 </>
@@ -416,7 +475,7 @@ export function HomeScreen() {
             </View>
           </LinearGradient>
 
-          {/* Attached Transaction Strip (OPay style) */}
+          {/* Attached Soft-Mint Transaction Strip */}
           <Pressable
             onPress={() => {
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -442,12 +501,12 @@ export function HomeScreen() {
               hitSlop={8}
             >
               <Text style={styles.txLinkText}>Transactions</Text>
-              <ChevronRightIcon size={14} color={Colors.emerald} />
+              <ChevronRightIcon size={14} color={Colors.emeraldDark} />
             </Pressable>
           </Pressable>
         </View>
 
-        {/* Merchant POS Sales Bar (OPay "Business Service - Today's Sales" style) */}
+        {/* Merchant POS Sales Bar */}
         <Pressable
           onPress={() => {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -457,14 +516,16 @@ export function HomeScreen() {
         >
           <View style={styles.businessLeft}>
             <View style={styles.businessIconWrap}>
-              <StoreIcon size={16} color={Colors.emerald} />
+              <StoreIcon size={16} color={Colors.emeraldDark} />
             </View>
             <Text style={styles.businessLabel}>
               Merchant POS · Today's Sales:{' '}
               <Text style={styles.businessAmount}>
                 {hideBalances
                   ? '••••'
-                  : formatFiatAmount(selectedCurrency, todaySalesUsd * activeFiatRate)}
+                  : activeFiatRate > 0
+                    ? formatFiatAmount(selectedCurrency, todaySalesUsd * activeFiatRate)
+                    : `$${todaySalesUsd.toFixed(2)}`}
               </Text>
             </Text>
           </View>
@@ -476,12 +537,12 @@ export function HomeScreen() {
           <Pressable
             onPress={() => {
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              navigation.navigate('Pay');
+              navigation.navigate('Pay', { autoScan: true, scanNonce: Date.now() });
             }}
             style={({ pressed }) => [styles.primaryActionItem, pressed && { opacity: 0.75 }]}
           >
             <View style={styles.circleIcon}>
-              <ScanIcon size={21} color={Colors.onEmeraldPrimary} />
+              <ScanIcon size={21} color="#FFFFFF" />
             </View>
             <Text style={styles.primaryActionLabel}>Scan & Pay</Text>
           </Pressable>
@@ -491,7 +552,7 @@ export function HomeScreen() {
             style={({ pressed }) => [styles.primaryActionItem, pressed && { opacity: 0.75 }]}
           >
             <View style={styles.circleIcon}>
-              <SendIcon size={19} color={Colors.onEmeraldPrimary} />
+              <SendIcon size={19} color="#FFFFFF" />
             </View>
             <Text style={styles.primaryActionLabel}>Send</Text>
           </Pressable>
@@ -501,7 +562,7 @@ export function HomeScreen() {
             style={({ pressed }) => [styles.primaryActionItem, pressed && { opacity: 0.75 }]}
           >
             <View style={styles.circleIcon}>
-              <ArrowDownLeftIcon size={21} color={Colors.onEmeraldPrimary} />
+              <ArrowDownLeftIcon size={21} color="#FFFFFF" />
             </View>
             <Text style={styles.primaryActionLabel}>Receive</Text>
           </Pressable>
@@ -514,13 +575,13 @@ export function HomeScreen() {
             style={({ pressed }) => [styles.primaryActionItem, pressed && { opacity: 0.75 }]}
           >
             <View style={styles.circleIcon}>
-              <ChargeIcon size={20} color={Colors.onEmeraldPrimary} />
+              <ChargeIcon size={20} color="#FFFFFF" />
             </View>
             <Text style={styles.primaryActionLabel}>Charge</Text>
           </Pressable>
         </View>
 
-        {/* 2x4 Quick Services Grid (OPay style — all real tools) */}
+        {/* 2x4 Quick Services Grid (Light mode cards — all wired!) */}
         <View style={styles.servicesCard}>
           <View style={styles.servicesRow}>
             <Pressable
@@ -530,8 +591,8 @@ export function HomeScreen() {
               }}
               style={({ pressed }) => [styles.serviceItem, pressed && { opacity: 0.7 }]}
             >
-              <View style={styles.serviceIconBox}>
-                <CalculatorIcon size={20} color={Colors.emerald} />
+              <View style={[styles.serviceIconBox, { backgroundColor: Colors.emeraldBg }]}>
+                <CalculatorIcon size={20} color={Colors.emeraldDark} />
               </View>
               <Text style={styles.serviceLabel}>Converter</Text>
             </Pressable>
@@ -543,10 +604,10 @@ export function HomeScreen() {
               }}
               style={({ pressed }) => [styles.serviceItem, pressed && { opacity: 0.7 }]}
             >
-              <View style={styles.serviceIconBox}>
+              <View style={[styles.serviceIconBox, { backgroundColor: Colors.violetBg }]}>
                 <ArrowUpRightIcon size={20} color={Colors.violet} />
               </View>
-              <Text style={styles.serviceLabel}>Quick Pay</Text>
+              <Text style={styles.serviceLabel}>Swap & Pay</Text>
             </Pressable>
 
             <Pressable
@@ -566,8 +627,8 @@ export function HomeScreen() {
               onPress={openExplorer}
               style={({ pressed }) => [styles.serviceItem, pressed && { opacity: 0.7 }]}
             >
-              <View style={styles.serviceIconBox}>
-                <ExternalLinkIcon size={19} color={Colors.emerald} />
+              <View style={[styles.serviceIconBox, { backgroundColor: Colors.emeraldBg }]}>
+                <ExternalLinkIcon size={19} color={Colors.emeraldDark} />
               </View>
               <Text style={styles.serviceLabel}>Explorer</Text>
             </Pressable>
@@ -581,8 +642,8 @@ export function HomeScreen() {
               }}
               style={({ pressed }) => [styles.serviceItem, pressed && { opacity: 0.7 }]}
             >
-              <View style={styles.serviceIconBox}>
-                <StoreIcon size={19} color={Colors.emerald} />
+              <View style={[styles.serviceIconBox, { backgroundColor: Colors.emeraldBg }]}>
+                <StoreIcon size={19} color={Colors.emeraldDark} />
               </View>
               <Text style={styles.serviceLabel}>POS Mode</Text>
             </Pressable>
@@ -594,8 +655,19 @@ export function HomeScreen() {
               }}
               style={({ pressed }) => [styles.serviceItem, pressed && { opacity: 0.7 }]}
             >
-              <View style={styles.serviceIconBox}>
-                <GlobeIcon size={19} color={settings.cluster === 'devnet' ? Colors.amber : Colors.emerald} />
+              <View
+                style={[
+                  styles.serviceIconBox,
+                  {
+                    backgroundColor:
+                      settings.cluster === 'devnet' ? Colors.amberBg : Colors.emeraldBg,
+                  },
+                ]}
+              >
+                <GlobeIcon
+                  size={19}
+                  color={settings.cluster === 'devnet' ? Colors.amber : Colors.emeraldDark}
+                />
               </View>
               <Text style={styles.serviceLabel}>
                 {settings.cluster === 'devnet' ? 'Devnet' : 'Mainnet'}
@@ -605,14 +677,16 @@ export function HomeScreen() {
             <Pressable
               onPress={() => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                onRefresh();
+                handleConnect();
               }}
               style={({ pressed }) => [styles.serviceItem, pressed && { opacity: 0.7 }]}
             >
-              <View style={styles.serviceIconBox}>
-                <CopyIcon size={18} color={Colors.textPrimary} />
+              <View style={[styles.serviceIconBox, { backgroundColor: Colors.violetBg }]}>
+                <ShieldCheckIcon size={19} color={Colors.violet} />
               </View>
-              <Text style={styles.serviceLabel}>Refresh</Text>
+              <Text style={styles.serviceLabel}>
+                {walletSession.connected ? 'Wallet' : 'Connect'}
+              </Text>
             </Pressable>
 
             <Pressable
@@ -630,7 +704,7 @@ export function HomeScreen() {
           </View>
         </View>
 
-        {/* Crypto ↔ Fiat Calculator Banner Card (OPay highlight banner slot) */}
+        {/* Crypto ↔ Fiat Calculator Banner Card (Light Mode) */}
         <Pressable
           onPress={() => {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -639,18 +713,18 @@ export function HomeScreen() {
           style={({ pressed }) => [pressed && { opacity: 0.88 }]}
         >
           <LinearGradient
-            colors={['#172C26', '#161D2C', '#1D1833']}
+            colors={['#E6FAF1', '#ECFDF5', '#EFF2FF']}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 1 }}
             style={styles.calcBanner}
           >
             <View style={styles.calcBannerLeft}>
-              <Text style={styles.calcBannerEyebrow}>LIVE CONVERTER</Text>
+              <Text style={styles.calcBannerEyebrow}>LIVE COINGECKO PRO & JUPITER</Text>
               <Text style={styles.calcBannerTitle}>Crypto ↔ Fiat Calculator</Text>
               <Text style={styles.calcBannerSub}>
-                {marketPrices.SOL
+                {marketPrices.SOL && activeFiatRate > 0
                   ? `1 SOL ≈ $${marketPrices.SOL.usdPrice.toFixed(2)} · 1 USDC ≈ ${selectedCurrency.symbol}${activeFiatRate.toFixed(2)}`
-                  : 'Convert SOL, USDC, BONK, JUP & more instantly'}
+                  : 'Convert SOL, USDC, BONK, JUP & WIF live'}
               </Text>
             </View>
             <View style={styles.calcBannerBtn}>
@@ -659,7 +733,7 @@ export function HomeScreen() {
           </LinearGradient>
         </Pressable>
 
-        {/* Wallet Assets List (when connected) */}
+        {/* Wallet Assets List */}
         {walletSession.connected ? (
           <View style={styles.section}>
             <View style={styles.sectionHeader}>
@@ -667,7 +741,7 @@ export function HomeScreen() {
               {isLoadingTokens ? (
                 <ActivityIndicator size="small" color={Colors.emerald} />
               ) : (
-                <Text style={styles.sectionMeta}>Tap asset to send</Text>
+                <Text style={styles.sectionMeta}>Tap any asset to send</Text>
               )}
             </View>
 
@@ -713,7 +787,11 @@ export function HomeScreen() {
               </View>
             ) : (
               <View style={styles.emptyBox}>
-                <Text style={styles.emptyBoxText}>No balances found on {settings.cluster}.</Text>
+                <Text style={styles.emptyBoxText}>
+                  {networkError
+                    ? 'Reconnect internet and pull down to load live Solana balances.'
+                    : `No token balances found on ${settings.cluster}.`}
+                </Text>
               </View>
             )}
           </View>
@@ -723,7 +801,7 @@ export function HomeScreen() {
         {featuredMarkets.length > 0 ? (
           <View style={styles.section}>
             <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>Live Rates</Text>
+              <Text style={styles.sectionTitle}>Live Market Rates</Text>
               <CoinGeckoAttribution sourceStatus={rates.sourceLabel} />
             </View>
             <ScrollView
@@ -793,7 +871,7 @@ export function HomeScreen() {
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={styles.assetStrip}
                 >
-                  {sortedTokens.map((t) => {
+                  {sendableTokens.map((t) => {
                     const active = selectedSendToken?.mintAddress === t.mintAddress;
                     return (
                       <Pressable
@@ -808,7 +886,7 @@ export function HomeScreen() {
                         <Text
                           style={[
                             styles.assetChipSymbol,
-                            active && { color: Colors.textOnAccent },
+                            active && { color: '#FFFFFF' },
                           ]}
                         >
                           {t.symbol}
@@ -816,7 +894,7 @@ export function HomeScreen() {
                         <Text
                           style={[
                             styles.assetChipBal,
-                            active && { color: Colors.onEmeraldSecondary },
+                            active && { color: 'rgba(255,255,255,0.86)' },
                           ]}
                         >
                           {formatTokenQty(t.balance)}
@@ -873,7 +951,7 @@ export function HomeScreen() {
                   style={[
                     styles.textInput,
                     styles.amountField,
-                    parsedSendAmount > 0 && !hasSufficientBalance && styles.inputError,
+                    insufficientBalance && styles.inputError,
                   ]}
                   value={sendAmountInput}
                   onChangeText={(t) => setSendAmountInput(t.replace(/[^0-9.]/g, ''))}
@@ -881,7 +959,7 @@ export function HomeScreen() {
                   placeholderTextColor={Colors.textMuted}
                   keyboardType="decimal-pad"
                 />
-                {parsedSendAmount > 0 && !hasSufficientBalance ? (
+                {insufficientBalance ? (
                   <Text style={styles.errorHint}>Insufficient balance</Text>
                 ) : selectedSendToken && selectedSendToken.usdPrice > 0 && parsedSendAmount > 0 ? (
                   <Text style={styles.usdHint}>
@@ -908,7 +986,7 @@ export function HomeScreen() {
                   <Text
                     style={[
                       styles.summaryVal,
-                      { color: settings.cluster === 'devnet' ? Colors.amber : Colors.emerald },
+                      { color: settings.cluster === 'devnet' ? Colors.amber : Colors.emeraldDark },
                     ]}
                   >
                     Solana {settings.cluster === 'devnet' ? 'Devnet' : 'Mainnet'}
@@ -937,7 +1015,7 @@ export function HomeScreen() {
                 >
                   {sending ? (
                     <View style={styles.sendingRow}>
-                      <ActivityIndicator color={Colors.textOnAccent} size="small" />
+                      <ActivityIndicator color="#FFFFFF" size="small" />
                       <Text style={styles.submitText}>Signing & Sending...</Text>
                     </View>
                   ) : (
@@ -985,7 +1063,7 @@ export function HomeScreen() {
                   value={`solana:${walletSession.publicKeyBase58}`}
                   size={196}
                   backgroundColor="#FFFFFF"
-                  color="#0B0D12"
+                  color="#111827"
                 />
               ) : null}
             </View>
@@ -1002,14 +1080,14 @@ export function HomeScreen() {
                 styles.networkNotice,
                 {
                   backgroundColor:
-                    settings.cluster === 'devnet' ? Colors.amberBg : Colors.greenBg,
+                    settings.cluster === 'devnet' ? Colors.amberBg : Colors.emeraldBg,
                 },
               ]}
             >
               <Text
                 style={[
                   styles.networkNoticeText,
-                  { color: settings.cluster === 'devnet' ? Colors.amber : Colors.emerald },
+                  { color: settings.cluster === 'devnet' ? Colors.amber : Colors.emeraldDark },
                 ]}
               >
                 Send only Solana {settings.cluster === 'devnet' ? 'Devnet' : 'Mainnet'} SOL or SPL tokens to this address.
@@ -1027,13 +1105,13 @@ export function HomeScreen() {
                   end={{ x: 1, y: 0 }}
                   style={styles.receivePrimaryBtn}
                 >
-                  {copiedReceive ? (
-                    <CheckIcon size={16} color={Colors.textOnAccent} />
+                  {copiedAddr ? (
+                    <CheckIcon size={16} color="#FFFFFF" />
                   ) : (
-                    <CopyIcon size={16} color={Colors.textOnAccent} />
+                    <CopyIcon size={16} color="#FFFFFF" />
                   )}
                   <Text style={styles.receivePrimaryText}>
-                    {copiedReceive ? 'Copied' : 'Copy Address'}
+                    {copiedAddr ? 'Copied' : 'Copy Address'}
                   </Text>
                 </LinearGradient>
               </Pressable>
@@ -1046,6 +1124,16 @@ export function HomeScreen() {
                 <Text style={styles.receiveOutlineText}>Share</Text>
               </Pressable>
             </View>
+
+            <Pressable
+              onPress={() => {
+                setReceiveOpen(false);
+                navigation.navigate('Charge');
+              }}
+              style={({ pressed }) => [styles.reqAmtLink, pressed && { opacity: 0.6 }]}
+            >
+              <Text style={styles.reqAmtText}>Need a specific fiat amount QR? Open Charge POS</Text>
+            </Pressable>
           </Pressable>
         </Pressable>
       </Modal>
@@ -1059,12 +1147,31 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: Colors.bg },
   content: { paddingHorizontal: 16, paddingTop: 8, gap: 14 },
 
+  offlineBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    backgroundColor: Colors.amberBg,
+    borderWidth: 1,
+    borderColor: 'rgba(217,119,6,0.28)',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  offlineText: { fontFamily: Fonts.medium, fontSize: 12, color: '#92400E', flex: 1 },
+  retryPill: {
+    backgroundColor: Colors.amber,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  retryPillText: { fontFamily: Fonts.bold, fontSize: 11, color: '#FFFFFF' },
+
   heroWrap: {
     borderRadius: 22,
     overflow: 'hidden',
-    backgroundColor: '#12221D',
-    borderWidth: 1,
-    borderColor: 'rgba(22,224,141,0.16)',
+    backgroundColor: '#E9FAF2',
     ...Shadows.medium,
   },
   emeraldCard: {
@@ -1079,7 +1186,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   availRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  availLabel: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.onEmeraldPrimary },
+  availLabel: { fontFamily: Fonts.semiBold, fontSize: 13, color: '#FFFFFF' },
   addMoneyPill: {
     backgroundColor: Colors.onEmeraldPillBg,
     borderWidth: 1,
@@ -1090,12 +1197,12 @@ const styles = StyleSheet.create({
     minWidth: 88,
     alignItems: 'center',
   },
-  addMoneyText: { fontFamily: Fonts.bold, fontSize: 12, color: Colors.onEmeraldPrimary },
+  addMoneyText: { fontFamily: Fonts.bold, fontSize: 12, color: '#FFFFFF' },
   balanceMainRow: { marginTop: 2 },
   emeraldBalance: {
     fontFamily: Fonts.extraBold,
     fontSize: 32,
-    color: Colors.onEmeraldPrimary,
+    color: '#FFFFFF',
     letterSpacing: -0.8,
   },
   emeraldSubRow: {
@@ -1117,7 +1224,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 4,
   },
-  addrChipText: { fontFamily: Fonts.mono, fontSize: 11, color: Colors.onEmeraldPrimary },
+  addrChipText: { fontFamily: Fonts.mono, fontSize: 11, color: '#FFFFFF' },
 
   lastTxStrip: {
     flexDirection: 'row',
@@ -1125,14 +1232,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 16,
     paddingVertical: 11,
-    backgroundColor: '#101B18',
+    backgroundColor: '#E9FAF2',
     gap: 10,
   },
   lastTxLeft: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 },
-  lastTxDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: Colors.emerald },
-  lastTxText: { fontFamily: Fonts.medium, fontSize: 12, color: Colors.textSecondary, flex: 1 },
+  lastTxDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: Colors.emeraldDark },
+  lastTxText: { fontFamily: Fonts.medium, fontSize: 12, color: '#1F4B38', flex: 1 },
   txLinkRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  txLinkText: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.emerald },
+  txLinkText: { fontFamily: Fonts.bold, fontSize: 12, color: Colors.emeraldDark },
 
   businessBar: {
     backgroundColor: Colors.bgCard,
@@ -1144,6 +1251,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    ...Shadows.soft,
   },
   businessLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
   businessIconWrap: {
@@ -1155,7 +1263,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   businessLabel: { fontFamily: Fonts.medium, fontSize: 13, color: Colors.textSecondary },
-  businessAmount: { fontFamily: Fonts.bold, color: Colors.emerald },
+  businessAmount: { fontFamily: Fonts.bold, color: Colors.emeraldDark },
 
   primaryActionsCard: {
     backgroundColor: Colors.bgCard,
@@ -1166,6 +1274,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     flexDirection: 'row',
     justifyContent: 'space-around',
+    ...Shadows.soft,
   },
   primaryActionItem: { alignItems: 'center', gap: 8, width: 72 },
   circleIcon: {
@@ -1187,6 +1296,7 @@ const styles = StyleSheet.create({
     paddingVertical: 16,
     paddingHorizontal: 10,
     gap: 16,
+    ...Shadows.soft,
   },
   servicesRow: { flexDirection: 'row', justifyContent: 'space-around' },
   serviceItem: { alignItems: 'center', gap: 7, width: 74 },
@@ -1204,7 +1314,7 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     padding: 18,
     borderWidth: 1,
-    borderColor: 'rgba(22,224,141,0.18)',
+    borderColor: 'rgba(9,190,116,0.22)',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -1214,8 +1324,8 @@ const styles = StyleSheet.create({
   calcBannerEyebrow: {
     fontFamily: Fonts.bold,
     fontSize: 10,
-    color: Colors.emerald,
-    letterSpacing: 1,
+    color: Colors.emeraldDark,
+    letterSpacing: 0.8,
   },
   calcBannerTitle: { fontFamily: Fonts.bold, fontSize: 16, color: Colors.textPrimary },
   calcBannerSub: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textSecondary },
@@ -1225,7 +1335,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 9,
   },
-  calcBannerBtnText: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.textOnAccent },
+  calcBannerBtnText: { fontFamily: Fonts.bold, fontSize: 13, color: '#FFFFFF' },
 
   section: { gap: 10 },
   sectionHeader: {
@@ -1243,6 +1353,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
     overflow: 'hidden',
+    ...Shadows.soft,
   },
   assetRow: {
     flexDirection: 'row',
@@ -1267,7 +1378,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
   },
-  emptyBoxText: { fontFamily: Fonts.regular, fontSize: 13, color: Colors.textMuted },
+  emptyBoxText: { fontFamily: Fonts.regular, fontSize: 13, color: Colors.textSecondary, textAlign: 'center' },
 
   marketStrip: { gap: 10 },
   marketCard: {
@@ -1279,16 +1390,17 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     minWidth: 118,
     gap: 6,
+    ...Shadows.soft,
   },
   marketTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   marketSymbol: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.textPrimary },
   marketDelta: { fontFamily: Fonts.semiBold, fontSize: 11 },
   marketPrice: { fontFamily: Fonts.monoBold, fontSize: 13, color: Colors.textSecondary },
 
-  // Modals
+  // Modals (Light Mode)
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.68)',
+    backgroundColor: 'rgba(17,24,39,0.50)',
     justifyContent: 'flex-end',
   },
   modalSheet: {
@@ -1299,8 +1411,6 @@ const styles = StyleSheet.create({
     paddingTop: 20,
     paddingBottom: 28,
     maxHeight: '90%',
-    borderTopWidth: 1,
-    borderColor: Colors.borderLight,
   },
   modalHeader: {
     flexDirection: 'row',
@@ -1321,7 +1431,7 @@ const styles = StyleSheet.create({
   fieldGroup: { gap: 6 },
   labelRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   fieldLabel: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.textSecondary },
-  inlineLink: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.emerald },
+  inlineLink: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.emeraldDark },
   assetStrip: { gap: 8 },
   assetChip: {
     paddingHorizontal: 14,
@@ -1368,11 +1478,11 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   sendingRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  submitText: { fontFamily: Fonts.bold, fontSize: 16, color: Colors.textOnAccent },
+  submitText: { fontFamily: Fonts.bold, fontSize: 16, color: '#FFFFFF' },
 
   receiveBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.72)',
+    backgroundColor: 'rgba(17,24,39,0.52)',
     justifyContent: 'center',
     paddingHorizontal: 20,
   },
@@ -1381,8 +1491,6 @@ const styles = StyleSheet.create({
     borderRadius: 26,
     padding: 22,
     gap: 14,
-    borderWidth: 1,
-    borderColor: Colors.borderLight,
     ...Shadows.medium,
   },
   receiveQrWrap: {
@@ -1390,6 +1498,8 @@ const styles = StyleSheet.create({
     padding: 16,
     borderRadius: 18,
     backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: Colors.border,
   },
   receiveAddrBox: {
     backgroundColor: Colors.bgCardLight,
@@ -1410,7 +1520,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  receivePrimaryText: { fontFamily: Fonts.bold, fontSize: 15, color: Colors.textOnAccent },
+  receivePrimaryText: { fontFamily: Fonts.bold, fontSize: 15, color: '#FFFFFF' },
   receiveOutlineBtn: {
     width: 104,
     height: 48,
@@ -1423,4 +1533,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   receiveOutlineText: { fontFamily: Fonts.semiBold, fontSize: 14, color: Colors.textPrimary },
+  reqAmtLink: { alignItems: 'center', paddingVertical: 4 },
+  reqAmtText: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.emeraldDark },
 });

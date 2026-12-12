@@ -17,8 +17,7 @@ import {
   OnChainSignatureSummary,
 } from '../services/solana';
 import {
-  fetchFiatRates,
-  fetchTokenPrices,
+  fetchLiveMarketSnapshot,
   TokenPriceData,
 } from '../services/coingecko';
 
@@ -31,6 +30,7 @@ interface AppState {
   marketPrices: Record<string, TokenPriceData>;
   isRefreshingRates: boolean;
   isLoadingTokens: boolean;
+  networkError: string | null;
   customerTokens: WalletToken[];
   payments: Payment[];
   onChainSignatures: OnChainSignatureSummary[];
@@ -56,9 +56,9 @@ interface AppState {
   disconnectWallet: () => Promise<void>;
 
   refreshRates: () => Promise<void>;
-  refreshMarketPrices: () => Promise<void>;
   refreshTokens: () => Promise<void>;
   refreshOnChainActivity: () => Promise<void>;
+  refreshAll: () => Promise<void>;
   connectRealWallet: () => Promise<void>;
   addPayment: (payment: Payment) => void;
   updatePayment: (id: string, patch: Partial<Payment>) => void;
@@ -83,10 +83,10 @@ const defaultSettings: MerchantSettings = {
 };
 
 const defaultRates: RateSnapshot = {
-  ratesPerUsdc: Object.fromEntries(FIAT_CURRENCIES.map((c) => [c.code, c.fallbackRatePerUsdc])),
-  sourceLabel: 'Loading...',
+  ratesPerUsdc: {},
+  sourceLabel: 'Connecting...',
   isLiveFromCoinGecko: false,
-  updatedAtMillis: Date.now(),
+  updatedAtMillis: 0,
 };
 
 export const useAppStore = create<AppState>()(
@@ -98,6 +98,7 @@ export const useAppStore = create<AppState>()(
       marketPrices: {},
       isRefreshingRates: false,
       isLoadingTokens: false,
+      networkError: null,
       customerTokens: [],
       payments: [],
       onChainSignatures: [],
@@ -143,27 +144,47 @@ export const useAppStore = create<AppState>()(
       refreshRates: async () => {
         set({ isRefreshingRates: true });
         try {
-          const [rates] = await Promise.all([
-            fetchFiatRates(),
-            get().refreshMarketPrices(),
-          ]);
-          set({ rates, isRefreshingRates: false });
-        } catch {
-          set({ isRefreshingRates: false });
-        }
-      },
-
-      refreshMarketPrices: async () => {
-        try {
-          const prices = await fetchTokenPrices([...CALCULATOR_SYMBOLS]);
-          if (prices.length === 0) return;
-          const map: Record<string, TokenPriceData> = {};
-          for (const p of prices) {
-            map[p.symbol] = p;
+          const symbols = Array.from(
+            new Set([
+              ...CALCULATOR_SYMBOLS,
+              ...get().customerTokens.map((t) => t.symbol),
+            ])
+          );
+          const snapshot = await fetchLiveMarketSnapshot(symbols);
+          const marketObj: Record<string, TokenPriceData> = { ...get().marketPrices };
+          for (const p of snapshot.prices) {
+            marketObj[p.symbol] = p;
           }
-          set({ marketPrices: map });
-        } catch {
-          // Keep existing cached prices
+
+          // Re-enrich existing wallet tokens with fresh USD prices
+          const updatedTokens = get().customerTokens.map((t) => {
+            const p = marketObj[t.symbol];
+            if (!p) return t;
+            return {
+              ...t,
+              usdPrice: p.usdPrice,
+              usdBalance: t.balance * p.usdPrice,
+              change24hPct: p.change24hPct,
+            };
+          });
+
+          set({
+            rates: snapshot.rates,
+            marketPrices: marketObj,
+            customerTokens: updatedTokens,
+            isRefreshingRates: false,
+            networkError: null,
+          });
+        } catch (err: any) {
+          const msg = String(err?.message ?? '');
+          const friendly =
+            msg.includes('Network request failed') || msg.includes('Failed to fetch')
+              ? 'No internet connection. Turn off Airplane Mode or connect Wi-Fi.'
+              : `Live rates unavailable (${msg || 'network error'})`;
+          set({
+            isRefreshingRates: false,
+            networkError: friendly,
+          });
         }
       },
 
@@ -180,19 +201,23 @@ export const useAppStore = create<AppState>()(
           );
 
           const hasSeeker = rawTokens.some((t) => t.isSeekerGenesisToken);
-          const symbols = Array.from(
-            new Set([...rawTokens.map((t) => t.symbol), ...CALCULATOR_SYMBOLS])
-          );
-          const prices = await fetchTokenPrices(symbols);
-          const priceMap = new Map(prices.map((p) => [p.symbol, p]));
+          let marketObj = { ...get().marketPrices };
 
-          const marketObj: Record<string, TokenPriceData> = { ...get().marketPrices };
-          for (const p of prices) {
-            marketObj[p.symbol] = p;
+          try {
+            const symbols = Array.from(
+              new Set([...rawTokens.map((t) => t.symbol), ...CALCULATOR_SYMBOLS])
+            );
+            const snap = await fetchLiveMarketSnapshot(symbols);
+            for (const p of snap.prices) {
+              marketObj[p.symbol] = p;
+            }
+            set({ rates: snap.rates });
+          } catch {
+            // Keep existing cached live prices if CoinGecko hiccups
           }
 
           const enriched = rawTokens.map((token) => {
-            const price = priceMap.get(token.symbol);
+            const price = marketObj[token.symbol];
             if (price) {
               return {
                 ...token,
@@ -208,13 +233,22 @@ export const useAppStore = create<AppState>()(
             customerTokens: enriched,
             marketPrices: marketObj,
             isLoadingTokens: false,
+            networkError: null,
             walletSession: {
               ...state.walletSession,
               hasSeekerGenesisToken: hasSeeker,
             },
           }));
-        } catch {
-          set({ isLoadingTokens: false });
+        } catch (err: any) {
+          const msg = String(err?.message ?? '');
+          const friendly =
+            msg.includes('Network request failed') || msg.includes('Failed to fetch')
+              ? 'No internet connection. Turn off Airplane Mode or connect Wi-Fi.'
+              : `Solana RPC error: ${msg || 'unable to load balances'}`;
+          set({
+            isLoadingTokens: false,
+            networkError: friendly,
+          });
         }
       },
 
@@ -228,6 +262,14 @@ export const useAppStore = create<AppState>()(
           15
         );
         set({ onChainSignatures: sigs });
+      },
+
+      refreshAll: async () => {
+        await Promise.all([
+          get().refreshRates(),
+          get().refreshTokens(),
+          get().refreshOnChainActivity(),
+        ]);
       },
 
       connectRealWallet: async () => {
@@ -253,7 +295,7 @@ export const useAppStore = create<AppState>()(
               isConnectingWallet: false,
             });
 
-            await Promise.all([get().refreshTokens(), get().refreshOnChainActivity()]);
+            await get().refreshAll();
           } else {
             set({
               isConnectingWallet: false,
@@ -277,7 +319,7 @@ export const useAppStore = create<AppState>()(
         })),
     }),
     {
-      name: 'anypay-mobile-storage-v1',
+      name: 'anypay-mobile-storage-v2',
       storage: createJSONStorage(() => AsyncStorage),
       partialize: (state) => ({
         settings: state.settings,
@@ -285,12 +327,13 @@ export const useAppStore = create<AppState>()(
         selectedCurrency: state.selectedCurrency,
         walletSession: state.walletSession,
         hideBalances: state.hideBalances,
+        rates: state.rates,
+        marketPrices: state.marketPrices,
       }),
     }
   )
 );
 
-// Auto-fetch live CoinGecko rates & token prices on startup
 setTimeout(() => {
   useAppStore.getState().refreshRates();
 }, 300);
@@ -303,5 +346,8 @@ export function getActiveRatePerUsdc(
   rates: RateSnapshot,
   selectedCurrency: FiatCurrency
 ): number {
-  return rates.ratesPerUsdc[selectedCurrency.code] ?? selectedCurrency.fallbackRatePerUsdc;
+  const live = rates.ratesPerUsdc[selectedCurrency.code];
+  if (typeof live === 'number' && live > 0) return live;
+  if (selectedCurrency.code === 'USD') return 1;
+  return 0;
 }

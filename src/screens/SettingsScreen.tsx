@@ -405,8 +405,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   walletDotRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  walletDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: Colors.emerald },
-  walletName: { fontFamily: Fonts.semiBold, fontSize: 15, color: Colors.emerald },
+  walletDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: Colors.emeraldDark },
+  walletName: { fontFamily: Fonts.semiBold, fontSize: 15, color: Colors.emeraldDark },
   seekerPill: {
     backgroundColor: Colors.emerald,
     borderRadius: 999,

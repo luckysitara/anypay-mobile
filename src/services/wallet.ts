@@ -6,6 +6,7 @@ import {
   SystemProgram,
   Transaction,
   TransactionInstruction,
+  VersionedTransaction,
 } from '@solana/web3.js';
 import {
   createAssociatedTokenAccountInstruction,
@@ -14,6 +15,10 @@ import {
 } from '@solana/spl-token';
 import type { Cluster } from '../types';
 import { fetchMintDecimals, getRpcUrl } from './solana';
+import {
+  buildJupiterSwapTransaction,
+  JupiterQuoteResponse,
+} from './jupiter';
 
 const APP_IDENTITY = {
   name: 'AnyPay',
@@ -34,16 +39,20 @@ export interface ConnectResult {
 export interface TransferParams {
   cluster: Cluster;
   recipientBase58: string;
-  /** Human-readable token amount (e.g. 0.5 SOL or 12.50 USDC) */
   uiAmount: number;
-  /** SPL mint address; omit for native SOL */
   splMint?: string;
-  /** Optional known decimals; fetched on-chain if omitted for SPL tokens */
   decimals?: number;
-  /** Optional Solana Pay reference public key (base58) */
   referenceBase58?: string;
-  /** Optional UTF-8 memo attached via Memo program */
   memo?: string;
+  authToken?: string;
+  customRpcUrl?: string;
+}
+
+export interface SwapPaymentParams {
+  cluster: Cluster;
+  recipientBase58: string;
+  outputMint: string;
+  quoteResponse: JupiterQuoteResponse;
   authToken?: string;
   customRpcUrl?: string;
 }
@@ -59,10 +68,6 @@ function toMwaChain(cluster: Cluster): 'solana:mainnet' | 'solana:devnet' {
   return cluster === 'mainnet-beta' ? 'solana:mainnet' : 'solana:devnet';
 }
 
-/**
- * MWA 2.0 returns Account.address as a base64-encoded 32-byte public key.
- * Safely decodes either base64 or base58 into a Solana PublicKey.
- */
 function decodeAccountPublicKey(rawAddress: string): PublicKey {
   try {
     const decoded = Buffer.from(rawAddress, 'base64');
@@ -75,7 +80,9 @@ function decodeAccountPublicKey(rawAddress: string): PublicKey {
   return new PublicKey(rawAddress);
 }
 
-async function getMwaTransact(): Promise<((cb: (wallet: any) => Promise<any>) => Promise<any>) | null> {
+async function getMwaTransact(): Promise<
+  ((cb: (wallet: any) => Promise<any>) => Promise<any>) | null
+> {
   try {
     const mwa = require('@solana-mobile/mobile-wallet-adapter-protocol-web3js');
     return typeof mwa?.transact === 'function' ? mwa.transact : null;
@@ -93,7 +100,6 @@ async function authorizeSession(wallet: any, cluster: Cluster, authToken?: strin
       ...(authToken ? { auth_token: authToken } : {}),
     });
   } catch {
-    // Retry fresh authorization without stale auth_token
     return await wallet.authorize({
       identity: APP_IDENTITY,
       chain,
@@ -127,7 +133,7 @@ export async function connectWallet(
       publicKeyBase58: '',
       walletLabel: '',
       authToken: '',
-      error: 'Solana Mobile Wallet Adapter is unavailable on this device/build. Run on an Android device with a Solana wallet installed.',
+      error: 'Solana Mobile Wallet Adapter is unavailable on this device.',
     };
   }
 
@@ -145,7 +151,9 @@ export async function connectWallet(
           ? 'Phantom'
           : auth.wallet_uri_base?.includes('solflare')
             ? 'Solflare'
-            : 'Solana Wallet');
+            : auth.wallet_uri_base?.includes('backpack')
+              ? 'Backpack'
+              : 'Solana Wallet');
 
       return {
         success: true,
@@ -163,7 +171,7 @@ export async function connectWallet(
         publicKeyBase58: '',
         walletLabel: '',
         authToken: '',
-        error: 'No Solana wallet app found. Install Phantom, Solflare, or Backpack on this device.',
+        error: 'No Solana wallet app found. Install Seed Vault, Phantom, Solflare, or Backpack.',
       };
     }
     return {
@@ -187,7 +195,7 @@ export async function deauthorizeWallet(authToken?: string): Promise<void> {
       }
     });
   } catch {
-    // Session may already be expired or user dismissed wallet
+    // Session expired or dismissed
   }
 }
 
@@ -283,7 +291,6 @@ export async function signAndSendTransfer(params: TransferParams): Promise<Trans
         });
       }
 
-      // Attach Solana Pay reference key (read-only, non-signer) for on-chain payment matching
       if (referenceBase58 && isValidSolanaAddress(referenceBase58)) {
         transferIx.keys.push({
           pubkey: new PublicKey(referenceBase58),
@@ -340,6 +347,112 @@ export async function signAndSendTransfer(params: TransferParams): Promise<Trans
       success: false,
       signature: '',
       error: err?.message ?? 'Transaction failed or was rejected.',
+    };
+  }
+}
+
+/**
+ * Pay-With-Any-Token via live Jupiter Swap v1:
+ * Swaps customer's chosen token directly into the recipient's destination SPL token account.
+ */
+export async function signAndSendSwapPayment(
+  params: SwapPaymentParams
+): Promise<TransferResult> {
+  const {
+    cluster,
+    recipientBase58,
+    outputMint,
+    quoteResponse,
+    authToken,
+    customRpcUrl,
+  } = params;
+
+  if (cluster !== 'mainnet-beta') {
+    return {
+      success: false,
+      signature: '',
+      error: 'Jupiter swap-to-pay is available on Solana Mainnet only.',
+    };
+  }
+  if (!isValidSolanaAddress(recipientBase58)) {
+    return { success: false, signature: '', error: 'Invalid recipient Solana address.' };
+  }
+
+  const transact = await getMwaTransact();
+  if (!transact) {
+    return {
+      success: false,
+      signature: '',
+      error: 'Solana Mobile Wallet Adapter is unavailable on this device.',
+    };
+  }
+
+  try {
+    const rpcUrl = getRpcUrl(cluster, customRpcUrl);
+    const connection = new Connection(rpcUrl, 'confirmed');
+    const recipientPubkey = new PublicKey(recipientBase58.trim());
+    const outputMintPubkey = new PublicKey(outputMint);
+    const recipientAta = await getAssociatedTokenAddress(outputMintPubkey, recipientPubkey);
+
+    const recipientAtaInfo = await connection.getAccountInfo(recipientAta);
+    if (!recipientAtaInfo) {
+      return {
+        success: false,
+        signature: '',
+        error: 'Recipient does not have a USDC token account initialized yet for Jupiter direct swap.',
+      };
+    }
+
+    const result = await transact(async (wallet: any) => {
+      const auth = await authorizeSession(wallet, cluster, authToken);
+      const account = auth.accounts?.[0];
+      if (!account?.address) {
+        throw new Error('Wallet returned no authorized account.');
+      }
+      const senderPubkey = decodeAccountPublicKey(account.address);
+
+      const built = await buildJupiterSwapTransaction({
+        quoteResponse,
+        userPublicKey: senderPubkey.toBase58(),
+        destinationTokenAccount: recipientAta.toBase58(),
+      });
+
+      const txBytes = Buffer.from(built.swapTransaction, 'base64');
+      const versionedTx = VersionedTransaction.deserialize(txBytes);
+
+      const signedTransactions = await wallet.signTransactions({
+        transactions: [versionedTx],
+      });
+
+      const signedTx = signedTransactions[0];
+      const signature = await connection.sendRawTransaction(signedTx.serialize(), {
+        skipPreflight: false,
+        preflightCommitment: 'confirmed',
+      });
+
+      const latestBlockhash = await connection.getLatestBlockhash('confirmed');
+      await connection.confirmTransaction(
+        {
+          signature,
+          blockhash: latestBlockhash.blockhash,
+          lastValidBlockHeight: built.lastValidBlockHeight || latestBlockhash.lastValidBlockHeight,
+        },
+        'confirmed'
+      );
+
+      return {
+        success: true,
+        signature,
+        authToken: auth.auth_token || authToken,
+      };
+    });
+
+    return result as TransferResult;
+  } catch (err: any) {
+    return {
+      success: false,
+      signature: '',
+      error: err?.message ?? 'Jupiter swap transaction failed.',
     };
   }
 }

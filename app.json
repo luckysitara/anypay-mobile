@@ -6,11 +6,11 @@
     "orientation": "portrait",
     "icon": "./src/assets/icon.png",
     "scheme": "anypay",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "light",
     "newArchEnabled": true,
     "splash": {
       "image": "./src/assets/splash.png",
-      "backgroundColor": "#0B0D12",
+      "backgroundColor": "#F4F6F9",
       "resizeMode": "contain"
     },
     "android": {
