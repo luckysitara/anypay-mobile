@@ -9,10 +9,10 @@ interface Props {
 }
 
 const statusConfig: Record<PaymentStatus, { bg: string; text: string; label: string }> = {
-  paid: { bg: Colors.sageWash, text: Colors.emeraldOnWash, label: 'Paid' },
-  confirming: { bg: Colors.amberWash, text: Colors.amberOnWash, label: 'Confirming' },
-  pending: { bg: Colors.amberWash, text: Colors.amberOnWash, label: 'Pending' },
-  expired: { bg: Colors.crimsonWash, text: Colors.crimsonOnWash, label: 'Expired' },
+  paid: { bg: Colors.greenBg, text: Colors.green, label: 'Confirmed' },
+  confirming: { bg: Colors.amberBg, text: Colors.amber, label: 'Confirming' },
+  pending: { bg: Colors.amberBg, text: Colors.amber, label: 'Pending' },
+  expired: { bg: Colors.redBg, text: Colors.red, label: 'Expired' },
 };
 
 export function StatusChip({ status }: Props) {

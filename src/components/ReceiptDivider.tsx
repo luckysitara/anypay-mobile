@@ -7,14 +7,14 @@ export function ReceiptDivider() {
   return (
     <View style={styles.container}>
       <Svg width="100%" height={16} viewBox="0 0 320 16">
-        <Circle cx={0} cy={8} r={8} fill={Colors.paperCanvas} />
-        <Circle cx={320} cy={8} r={8} fill={Colors.paperCanvas} />
+        <Circle cx={0} cy={8} r={8} fill={Colors.bg} />
+        <Circle cx={320} cy={8} r={8} fill={Colors.bg} />
         <Line
           x1={12}
           y1={8}
           x2={308}
           y2={8}
-          stroke={Colors.hairlineBorder}
+          stroke={Colors.borderLight}
           strokeWidth={1.5}
           strokeDasharray="6,4"
         />

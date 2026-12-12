@@ -1,6 +1,6 @@
-import type { WalletToken, TokenSafetyStatus } from '../types';
+import type { Cluster, WalletToken } from '../types';
 
-interface KnownToken {
+export interface KnownToken {
   symbol: string;
   name: string;
   logoUri: string;
@@ -9,8 +9,10 @@ interface KnownToken {
   isSeekerGenesisToken?: boolean;
 }
 
-const KNOWN_MINTS: Record<string, KnownToken> = {
-  So11111111111111111111111111111111111111112: {
+export const NATIVE_SOL_MINT = 'So11111111111111111111111111111111111111112';
+
+export const KNOWN_MINTS: Record<string, KnownToken> = {
+  [NATIVE_SOL_MINT]: {
     symbol: 'SOL',
     name: 'Solana',
     logoUri: 'https://assets.coingecko.com/coins/images/4128/small/solana.png',
@@ -20,6 +22,13 @@ const KNOWN_MINTS: Record<string, KnownToken> = {
   EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: {
     symbol: 'USDC',
     name: 'USD Coin',
+    logoUri: 'https://assets.coingecko.com/coins/images/6319/small/usdc.png',
+    decimals: 6,
+    coingeckoId: 'usd-coin',
+  },
+  '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU': {
+    symbol: 'USDC',
+    name: 'USD Coin (Devnet)',
     logoUri: 'https://assets.coingecko.com/coins/images/6319/small/usdc.png',
     decimals: 6,
     coingeckoId: 'usd-coin',
@@ -61,95 +70,237 @@ const KNOWN_MINTS: Record<string, KnownToken> = {
   },
 };
 
-export { KNOWN_MINTS };
+const SPL_TOKEN_PROGRAM_ID = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+const SPL_TOKEN_2022_PROGRAM_ID = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
 
-type Cluster = 'devnet' | 'mainnet-beta';
-
-function getRpcUrl(cluster: Cluster): string {
+export function getRpcUrl(cluster: Cluster, customRpcUrl?: string): string {
+  const trimmed = customRpcUrl?.trim();
+  if (trimmed && /^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
   return cluster === 'mainnet-beta'
     ? 'https://api.mainnet-beta.solana.com'
     : 'https://api.devnet.solana.com';
 }
 
-async function rpcCall(cluster: Cluster, method: string, params: any[]): Promise<any> {
-  const res = await fetch(getRpcUrl(cluster), {
+async function rpcCall(
+  cluster: Cluster,
+  method: string,
+  params: any[],
+  customRpcUrl?: string
+): Promise<any> {
+  const res = await fetch(getRpcUrl(cluster, customRpcUrl), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
   });
+  if (!res.ok) {
+    throw new Error(`RPC HTTP ${res.status}`);
+  }
   const json = await res.json();
-  if (json.error) throw new Error(json.error.message);
+  if (json.error) throw new Error(json.error.message || 'Solana RPC error');
   return json.result;
 }
 
 export async function fetchTokenBalances(
   publicKey: string,
-  cluster: Cluster
+  cluster: Cluster,
+  customRpcUrl?: string
 ): Promise<WalletToken[]> {
   const tokens: WalletToken[] = [];
 
-  const [balanceResult, tokenAccountsResult] = await Promise.all([
-    rpcCall(cluster, 'getBalance', [publicKey]),
-    rpcCall(cluster, 'getTokenAccountsByOwner', [
-      publicKey,
-      { programId: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' },
-      { encoding: 'jsonParsed' },
-    ]),
+  const [balanceResult, splAccountsResult, token2022AccountsResult] = await Promise.all([
+    rpcCall(cluster, 'getBalance', [publicKey, { commitment: 'confirmed' }], customRpcUrl),
+    rpcCall(
+      cluster,
+      'getTokenAccountsByOwner',
+      [publicKey, { programId: SPL_TOKEN_PROGRAM_ID }, { encoding: 'jsonParsed', commitment: 'confirmed' }],
+      customRpcUrl
+    ),
+    rpcCall(
+      cluster,
+      'getTokenAccountsByOwner',
+      [publicKey, { programId: SPL_TOKEN_2022_PROGRAM_ID }, { encoding: 'jsonParsed', commitment: 'confirmed' }],
+      customRpcUrl
+    ).catch(() => ({ value: [] })),
   ]);
 
   const solLamports = balanceResult?.value ?? 0;
   const solBalance = solLamports / 1e9;
+  const solKnown = KNOWN_MINTS[NATIVE_SOL_MINT];
 
-  if (solBalance > 0) {
-    const known = KNOWN_MINTS['So11111111111111111111111111111111111111112'];
-    tokens.push({
-      symbol: known.symbol,
-      name: known.name,
-      mintAddress: 'So11111111111111111111111111111111111111112',
-      logoUri: known.logoUri,
-      balance: solBalance,
-      usdPrice: 0,
-      usdBalance: 0,
-      change24hPct: 0,
-      poolLiquidityUsd: 0,
-      priceDeviationPct: 0,
-      safetyStatus: 'verified_safe',
-      safetySummary: 'Native SOL',
-      isSeekerGenesisToken: false,
-    });
-  }
+  tokens.push({
+    symbol: solKnown.symbol,
+    name: solKnown.name,
+    mintAddress: NATIVE_SOL_MINT,
+    logoUri: solKnown.logoUri,
+    decimals: 9,
+    isNative: true,
+    balance: solBalance,
+    usdPrice: 0,
+    usdBalance: 0,
+    change24hPct: 0,
+    safetyStatus: 'verified_safe',
+    safetySummary: 'Native SOL',
+    isSeekerGenesisToken: false,
+  });
 
-  const accounts = tokenAccountsResult?.value ?? [];
-  for (const account of accounts) {
+  const mergedByMint = new Map<string, WalletToken>();
+  const allAccounts = [
+    ...(splAccountsResult?.value ?? []),
+    ...(token2022AccountsResult?.value ?? []),
+  ];
+
+  for (const account of allAccounts) {
     const parsed = account.account?.data?.parsed?.info;
     if (!parsed) continue;
 
     const mint: string = parsed.mint;
-    const amount = parsed.tokenAmount;
-    if (!amount || Number(amount.uiAmount) === 0) continue;
+    const tokenAmount = parsed.tokenAmount;
+    if (!tokenAmount) continue;
 
+    const uiAmount = Number(tokenAmount.uiAmount ?? 0);
+    if (uiAmount <= 0) continue;
+
+    const decimals = Number(tokenAmount.decimals ?? 6);
     const known = KNOWN_MINTS[mint];
+    const existing = mergedByMint.get(mint);
+
+    if (existing) {
+      existing.balance += uiAmount;
+      continue;
+    }
+
     const symbol = known?.symbol ?? mint.slice(0, 4).toUpperCase();
-    const name = known?.name ?? `Unknown (${mint.slice(0, 8)}...)`;
+    const name = known?.name ?? `Token ${mint.slice(0, 4)}...${mint.slice(-4)}`;
     const logoUri = known?.logoUri ?? '';
     const isSeekerGenesisToken = known?.isSeekerGenesisToken ?? false;
 
-    tokens.push({
+    mergedByMint.set(mint, {
       symbol,
       name,
       mintAddress: mint,
       logoUri,
-      balance: Number(amount.uiAmount),
+      decimals,
+      isNative: false,
+      balance: uiAmount,
       usdPrice: 0,
       usdBalance: 0,
       change24hPct: 0,
-      poolLiquidityUsd: 0,
-      priceDeviationPct: 0,
       safetyStatus: known ? 'verified_safe' : 'caution',
-      safetySummary: known ? `Verified ${symbol}` : 'Unknown token — not verified',
+      safetySummary: known ? `Verified ${symbol}` : 'Unverified SPL mint',
       isSeekerGenesisToken,
     });
   }
 
+  for (const token of mergedByMint.values()) {
+    tokens.push(token);
+  }
+
   return tokens;
+}
+
+export async function fetchMintDecimals(
+  mintAddress: string,
+  cluster: Cluster,
+  customRpcUrl?: string
+): Promise<number> {
+  const known = KNOWN_MINTS[mintAddress];
+  if (known) return known.decimals;
+
+  try {
+    const result = await rpcCall(cluster, 'getTokenSupply', [mintAddress], customRpcUrl);
+    if (typeof result?.value?.decimals === 'number') {
+      return result.value.decimals;
+    }
+  } catch {
+    // Fallback below
+  }
+  return 6;
+}
+
+export interface ReferencePaymentCheck {
+  found: boolean;
+  confirmed: boolean;
+  signature: string | null;
+}
+
+/**
+ * Checks on-chain for a transaction referencing a Solana Pay `reference` public key.
+ */
+export async function checkReferenceOnChain(
+  referenceBase58: string,
+  cluster: Cluster,
+  customRpcUrl?: string
+): Promise<ReferencePaymentCheck> {
+  try {
+    const signatures: Array<{
+      signature: string;
+      err: any;
+      confirmationStatus?: string;
+    }> = await rpcCall(
+      cluster,
+      'getSignaturesForAddress',
+      [referenceBase58, { limit: 1, commitment: 'confirmed' }],
+      customRpcUrl
+    );
+
+    if (!Array.isArray(signatures) || signatures.length === 0) {
+      return { found: false, confirmed: false, signature: null };
+    }
+
+    const latest = signatures[0];
+    if (latest.err) {
+      return { found: false, confirmed: false, signature: null };
+    }
+
+    const confirmed =
+      latest.confirmationStatus === 'confirmed' || latest.confirmationStatus === 'finalized';
+
+    return {
+      found: true,
+      confirmed,
+      signature: latest.signature,
+    };
+  } catch {
+    return { found: false, confirmed: false, signature: null };
+  }
+}
+
+export interface OnChainSignatureSummary {
+  signature: string;
+  blockTimeMillis: number;
+  err: boolean;
+  memo: string | null;
+}
+
+export async function fetchWalletSignatures(
+  publicKey: string,
+  cluster: Cluster,
+  customRpcUrl?: string,
+  limit = 15
+): Promise<OnChainSignatureSummary[]> {
+  try {
+    const rows: Array<{
+      signature: string;
+      blockTime?: number | null;
+      err: any;
+      memo?: string | null;
+    }> = await rpcCall(
+      cluster,
+      'getSignaturesForAddress',
+      [publicKey, { limit, commitment: 'confirmed' }],
+      customRpcUrl
+    );
+
+    if (!Array.isArray(rows)) return [];
+    return rows.map((r) => ({
+      signature: r.signature,
+      blockTimeMillis: (r.blockTime ?? Math.floor(Date.now() / 1000)) * 1000,
+      err: Boolean(r.err),
+      memo: r.memo ?? null,
+    }));
+  } catch {
+    return [];
+  }
 }

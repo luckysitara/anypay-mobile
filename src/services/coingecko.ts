@@ -23,15 +23,16 @@ export async function fetchFiatRates(): Promise<RateSnapshot> {
     const currencies = FIAT_CURRENCIES.map((c) => c.code.toLowerCase()).join(',');
     const url = `${COINGECKO_BASE}/simple/price?ids=usd-coin&vs_currencies=${currencies}`;
     const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = await res.json();
 
     const usdcPrices = json['usd-coin'];
-    if (!usdcPrices) throw new Error('No USDC data');
+    if (!usdcPrices) throw new Error('No USDC price data returned');
 
     const ratesPerUsdc: Record<string, number> = {};
     for (const c of FIAT_CURRENCIES) {
       const key = c.code.toLowerCase();
-      ratesPerUsdc[c.code] = usdcPrices[key] ?? c.fallbackRatePerUsdc;
+      ratesPerUsdc[c.code] = typeof usdcPrices[key] === 'number' ? usdcPrices[key] : c.fallbackRatePerUsdc;
     }
 
     return {
@@ -40,14 +41,14 @@ export async function fetchFiatRates(): Promise<RateSnapshot> {
       isLiveFromCoinGecko: true,
       updatedAtMillis: Date.now(),
     };
-  } catch (err) {
+  } catch {
     const ratesPerUsdc: Record<string, number> = {};
     for (const c of FIAT_CURRENCIES) {
       ratesPerUsdc[c.code] = c.fallbackRatePerUsdc;
     }
     return {
       ratesPerUsdc,
-      sourceLabel: 'Fallback Rates',
+      sourceLabel: 'Offline fallback',
       isLiveFromCoinGecko: false,
       updatedAtMillis: Date.now(),
     };
@@ -56,18 +57,18 @@ export async function fetchFiatRates(): Promise<RateSnapshot> {
 
 export async function fetchTokenPrices(symbols: string[]): Promise<TokenPriceData[]> {
   try {
-    const ids = symbols
-      .map((s) => SYMBOL_TO_COINGECKO_ID[s])
-      .filter(Boolean);
+    const uniqueIds = Array.from(
+      new Set(symbols.map((s) => SYMBOL_TO_COINGECKO_ID[s]).filter(Boolean))
+    );
 
-    if (ids.length === 0) return [];
+    if (uniqueIds.length === 0) return [];
 
-    const url = `${COINGECKO_BASE}/simple/price?ids=${ids.join(',')}&vs_currencies=usd&include_24hr_change=true`;
+    const url = `${COINGECKO_BASE}/simple/price?ids=${uniqueIds.join(',')}&vs_currencies=usd&include_24hr_change=true`;
     const res = await fetch(url);
+    if (!res.ok) return [];
     const json = await res.json();
 
     const results: TokenPriceData[] = [];
-
     for (const symbol of symbols) {
       const cgId = SYMBOL_TO_COINGECKO_ID[symbol];
       if (!cgId || !json[cgId]) continue;

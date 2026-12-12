@@ -1,32 +1,27 @@
-import type { WalletSession } from '../types';
+import { Buffer } from 'buffer';
+import {
+  Connection,
+  Keypair,
+  PublicKey,
+  SystemProgram,
+  Transaction,
+  TransactionInstruction,
+} from '@solana/web3.js';
+import {
+  createAssociatedTokenAccountInstruction,
+  createTransferInstruction,
+  getAssociatedTokenAddress,
+} from '@solana/spl-token';
+import type { Cluster } from '../types';
+import { fetchMintDecimals, getRpcUrl } from './solana';
 
-const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-function encodeBase58(bytes: Uint8Array): string {
-  const digits = [0];
-  for (const byte of bytes) {
-    let carry = byte;
-    for (let j = 0; j < digits.length; j++) {
-      carry += digits[j] << 8;
-      digits[j] = carry % 58;
-      carry = (carry / 58) | 0;
-    }
-    while (carry > 0) {
-      digits.push(carry % 58);
-      carry = (carry / 58) | 0;
-    }
-  }
-  let result = '';
-  for (const b of bytes) {
-    if (b === 0) result += BASE58_ALPHABET[0];
-    else break;
-  }
-  for (let i = digits.length - 1; i >= 0; i--) {
-    result += BASE58_ALPHABET[digits[i]];
-  }
-  return result;
-}
+const APP_IDENTITY = {
+  name: 'AnyPay',
+  uri: 'https://anypay.app',
+  icon: 'favicon.ico',
+};
 
-type Cluster = 'devnet' | 'mainnet-beta';
+const MEMO_PROGRAM_ID = new PublicKey('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr');
 
 export interface ConnectResult {
   success: boolean;
@@ -36,63 +31,139 @@ export interface ConnectResult {
   error?: string;
 }
 
-export interface SignResult {
+export interface TransferParams {
+  cluster: Cluster;
+  recipientBase58: string;
+  /** Human-readable token amount (e.g. 0.5 SOL or 12.50 USDC) */
+  uiAmount: number;
+  /** SPL mint address; omit for native SOL */
+  splMint?: string;
+  /** Optional known decimals; fetched on-chain if omitted for SPL tokens */
+  decimals?: number;
+  /** Optional Solana Pay reference public key (base58) */
+  referenceBase58?: string;
+  /** Optional UTF-8 memo attached via Memo program */
+  memo?: string;
+  authToken?: string;
+  customRpcUrl?: string;
+}
+
+export interface TransferResult {
   success: boolean;
-  signatureBase58: string;
-  publicKeyBase58: string;
-  walletLabel: string;
-  authToken: string;
+  signature: string;
+  authToken?: string;
   error?: string;
 }
 
-async function getMwaModule() {
+function toMwaChain(cluster: Cluster): 'solana:mainnet' | 'solana:devnet' {
+  return cluster === 'mainnet-beta' ? 'solana:mainnet' : 'solana:devnet';
+}
+
+/**
+ * MWA 2.0 returns Account.address as a base64-encoded 32-byte public key.
+ * Safely decodes either base64 or base58 into a Solana PublicKey.
+ */
+function decodeAccountPublicKey(rawAddress: string): PublicKey {
+  try {
+    const decoded = Buffer.from(rawAddress, 'base64');
+    if (decoded.length === 32) {
+      return new PublicKey(decoded);
+    }
+  } catch {
+    // Fall through to base58
+  }
+  return new PublicKey(rawAddress);
+}
+
+async function getMwaTransact(): Promise<((cb: (wallet: any) => Promise<any>) => Promise<any>) | null> {
   try {
     const mwa = require('@solana-mobile/mobile-wallet-adapter-protocol-web3js');
-    const web3 = require('@solana/web3.js');
-    return { transact: mwa.transact, PublicKey: web3.PublicKey };
+    return typeof mwa?.transact === 'function' ? mwa.transact : null;
   } catch {
     return null;
   }
 }
 
-export async function connectWallet(cluster: Cluster): Promise<ConnectResult> {
-  const mwa = await getMwaModule();
-  if (!mwa) {
+async function authorizeSession(wallet: any, cluster: Cluster, authToken?: string) {
+  const chain = toMwaChain(cluster);
+  try {
+    return await wallet.authorize({
+      identity: APP_IDENTITY,
+      chain,
+      ...(authToken ? { auth_token: authToken } : {}),
+    });
+  } catch {
+    // Retry fresh authorization without stale auth_token
+    return await wallet.authorize({
+      identity: APP_IDENTITY,
+      chain,
+    });
+  }
+}
+
+export function isValidSolanaAddress(address: string): boolean {
+  const trimmed = address.trim();
+  if (trimmed.length < 32 || trimmed.length > 44) return false;
+  try {
+    const pk = new PublicKey(trimmed);
+    return pk.toBase58() === trimmed;
+  } catch {
+    return false;
+  }
+}
+
+export function generateReferenceKey(): string {
+  return Keypair.generate().publicKey.toBase58();
+}
+
+export async function connectWallet(
+  cluster: Cluster,
+  existingAuthToken?: string
+): Promise<ConnectResult> {
+  const transact = await getMwaTransact();
+  if (!transact) {
     return {
       success: false,
       publicKeyBase58: '',
       walletLabel: '',
       authToken: '',
-      error: 'Mobile Wallet Adapter not available. Enable Demo Mode in Settings.',
+      error: 'Solana Mobile Wallet Adapter is unavailable on this device/build. Run on an Android device with a Solana wallet installed.',
     };
   }
 
   try {
-    const result = await mwa.transact(async (wallet: any) => {
-      const auth = await wallet.authorize({
-        identity: {
-          name: 'AnyPay',
-          uri: 'https://anypay.app',
-          icon: 'favicon.ico',
-        },
-        cluster,
-      });
+    const result = await transact(async (wallet: any) => {
+      const auth = await authorizeSession(wallet, cluster, existingAuthToken);
+      const account = auth.accounts?.[0];
+      if (!account?.address) {
+        throw new Error('Wallet returned no accounts');
+      }
+      const pubkey = decodeAccountPublicKey(account.address);
+      const label =
+        account.label ||
+        (auth.wallet_uri_base?.includes('phantom')
+          ? 'Phantom'
+          : auth.wallet_uri_base?.includes('solflare')
+            ? 'Solflare'
+            : 'Solana Wallet');
+
       return {
         success: true,
-        publicKeyBase58: new mwa.PublicKey(auth.accounts[0].address).toBase58(),
-        walletLabel: auth.wallet_uri_base ? 'Mobile Wallet' : 'Solana Wallet',
-        authToken: auth.auth_token,
+        publicKeyBase58: pubkey.toBase58(),
+        walletLabel: label,
+        authToken: auth.auth_token || '',
       };
     });
     return result as ConnectResult;
   } catch (err: any) {
-    if (err?.message?.includes('Found no installed wallet')) {
+    const msg = String(err?.message ?? '');
+    if (msg.includes('Found no installed wallet') || msg.includes('ERROR_WALLET_NOT_FOUND')) {
       return {
         success: false,
         publicKeyBase58: '',
         walletLabel: '',
         authToken: '',
-        error: 'No Solana wallet app installed. Install Phantom, Solflare, or Fake Wallet for testing.',
+        error: 'No Solana wallet app found. Install Phantom, Solflare, or Backpack on this device.',
       };
     }
     return {
@@ -100,193 +171,180 @@ export async function connectWallet(cluster: Cluster): Promise<ConnectResult> {
       publicKeyBase58: '',
       walletLabel: '',
       authToken: '',
-      error: err?.message ?? 'Failed to connect wallet',
+      error: msg || 'Failed to connect wallet',
     };
   }
 }
 
-export async function signMessage(
-  cluster: Cluster,
-  message: string,
-  authToken?: string
-): Promise<SignResult> {
-  const mwa = await getMwaModule();
-  if (!mwa) {
-    return {
-      success: false,
-      signatureBase58: '',
-      publicKeyBase58: '',
-      walletLabel: '',
-      authToken: '',
-      error: 'Mobile Wallet Adapter not available. Enable Demo Mode in Settings.',
-    };
-  }
-
+export async function deauthorizeWallet(authToken?: string): Promise<void> {
+  if (!authToken) return;
+  const transact = await getMwaTransact();
+  if (!transact) return;
   try {
-    const encoded = new TextEncoder().encode(message);
-    const result = await mwa.transact(async (wallet: any) => {
-      let auth;
-      if (authToken) {
-        auth = await wallet.reauthorize({
-          auth_token: authToken,
-          identity: {
-            name: 'AnyPay',
-            uri: 'https://anypay.app',
-            icon: 'favicon.ico',
-          },
-        });
-      } else {
-        auth = await wallet.authorize({
-          identity: {
-            name: 'AnyPay',
-            uri: 'https://anypay.app',
-            icon: 'favicon.ico',
-          },
-          cluster,
-        });
+    await transact(async (wallet: any) => {
+      if (typeof wallet.deauthorize === 'function') {
+        await wallet.deauthorize({ auth_token: authToken });
       }
-
-      const pubkey = new mwa.PublicKey(auth.accounts[0].address);
-      const signatures = await wallet.signMessages({
-        addresses: [pubkey.toBase58()],
-        payloads: [encoded],
-      });
-
-      const sigBytes = signatures[0] as Uint8Array;
-      const sigBase58 = encodeBase58(sigBytes);
-
-      return {
-        success: true,
-        signatureBase58: sigBase58,
-        publicKeyBase58: pubkey.toBase58(),
-        walletLabel: 'Mobile Wallet',
-        authToken: auth.auth_token,
-      };
     });
-    return result as SignResult;
-  } catch (err: any) {
-    return {
-      success: false,
-      signatureBase58: '',
-      publicKeyBase58: '',
-      walletLabel: '',
-      authToken: '',
-      error: err?.message ?? 'Failed to sign message',
-    };
+  } catch {
+    // Session may already be expired or user dismissed wallet
   }
 }
 
-export function demoConnectResult(): ConnectResult {
-  return {
-    success: true,
-    publicKeyBase58: 'Seeker7x9K2mR4vQ8nL5tW3pC6jD1fH9sB2uE4gK8vM',
-    walletLabel: 'Seeker Demo Wallet',
-    authToken: 'demo_auth_token',
-  };
-}
+export async function signAndSendTransfer(params: TransferParams): Promise<TransferResult> {
+  const {
+    cluster,
+    recipientBase58,
+    uiAmount,
+    splMint,
+    decimals,
+    referenceBase58,
+    memo,
+    authToken,
+    customRpcUrl,
+  } = params;
 
-export async function signAndSendTransaction(
-  cluster: Cluster,
-  recipientBase58: string,
-  amountLamports: number,
-  splMint?: string,
-  authToken?: string
-): Promise<{ success: boolean; signature: string; error?: string }> {
-  const mwa = await getMwaModule();
-  if (!mwa) {
-    return { success: false, signature: '', error: 'MWA not available' };
+  if (!isValidSolanaAddress(recipientBase58)) {
+    return { success: false, signature: '', error: 'Invalid recipient Solana address.' };
+  }
+  if (!Number.isFinite(uiAmount) || uiAmount <= 0) {
+    return { success: false, signature: '', error: 'Amount must be greater than zero.' };
+  }
+
+  const transact = await getMwaTransact();
+  if (!transact) {
+    return {
+      success: false,
+      signature: '',
+      error: 'Solana Mobile Wallet Adapter is unavailable on this device.',
+    };
   }
 
   try {
-    const web3 = require('@solana/web3.js');
-    const rpcUrl = cluster === 'mainnet-beta'
-      ? 'https://api.mainnet-beta.solana.com'
-      : 'https://api.devnet.solana.com';
-    const connection = new web3.Connection(rpcUrl, 'confirmed');
+    const rpcUrl = getRpcUrl(cluster, customRpcUrl);
+    const connection = new Connection(rpcUrl, 'confirmed');
+    const recipientPubkey = new PublicKey(recipientBase58.trim());
+    const resolvedDecimals = splMint
+      ? (decimals ?? (await fetchMintDecimals(splMint, cluster, customRpcUrl)))
+      : 9;
 
-    const result = await mwa.transact(async (wallet: any) => {
-      let auth;
-      if (authToken) {
-        try {
-          auth = await wallet.reauthorize({
-            auth_token: authToken,
-            identity: { name: 'AnyPay', uri: 'https://anypay.app', icon: 'favicon.ico' },
-          });
-        } catch {
-          auth = await wallet.authorize({
-            identity: { name: 'AnyPay', uri: 'https://anypay.app', icon: 'favicon.ico' },
-            cluster,
-          });
-        }
-      } else {
-        auth = await wallet.authorize({
-          identity: { name: 'AnyPay', uri: 'https://anypay.app', icon: 'favicon.ico' },
-          cluster,
-        });
+    const baseUnits = BigInt(Math.round(uiAmount * Math.pow(10, resolvedDecimals)));
+    if (baseUnits <= 0n) {
+      return { success: false, signature: '', error: 'Amount is too small to transfer.' };
+    }
+
+    const result = await transact(async (wallet: any) => {
+      const auth = await authorizeSession(wallet, cluster, authToken);
+      const account = auth.accounts?.[0];
+      if (!account?.address) {
+        throw new Error('Wallet returned no authorized account.');
       }
 
-      const senderPubkey = new web3.PublicKey(auth.accounts[0].address);
-      const recipientPubkey = new web3.PublicKey(recipientBase58);
-
-      let tx: any;
+      const senderPubkey = decodeAccountPublicKey(account.address);
+      const tx = new Transaction();
+      let transferIx: TransactionInstruction;
 
       if (splMint) {
-        const splToken = require('@solana/spl-token');
-        const mintPubkey = new web3.PublicKey(splMint);
+        const mintPubkey = new PublicKey(splMint);
+        const senderAta = await getAssociatedTokenAddress(mintPubkey, senderPubkey);
+        const recipientAta = await getAssociatedTokenAddress(mintPubkey, recipientPubkey);
 
-        const senderAta = await splToken.getAssociatedTokenAddress(mintPubkey, senderPubkey);
-        const recipientAta = await splToken.getAssociatedTokenAddress(mintPubkey, recipientPubkey);
+        const [senderAtaInfo, recipientAtaInfo] = await Promise.all([
+          connection.getAccountInfo(senderAta),
+          connection.getAccountInfo(recipientAta),
+        ]);
 
-        tx = new web3.Transaction();
+        if (!senderAtaInfo) {
+          throw new Error('Your wallet does not hold an account for this token.');
+        }
 
-        try {
-          await connection.getAccountInfo(recipientAta);
-        } catch {
+        if (!recipientAtaInfo) {
           tx.add(
-            splToken.createAssociatedTokenAccountInstruction(
-              senderPubkey, recipientAta, recipientPubkey, mintPubkey
+            createAssociatedTokenAccountInstruction(
+              senderPubkey,
+              recipientAta,
+              recipientPubkey,
+              mintPubkey
             )
           );
         }
 
-        tx.add(
-          splToken.createTransferInstruction(senderAta, recipientAta, senderPubkey, amountLamports)
+        transferIx = createTransferInstruction(
+          senderAta,
+          recipientAta,
+          senderPubkey,
+          baseUnits
         );
       } else {
-        tx = new web3.Transaction().add(
-          web3.SystemProgram.transfer({
-            fromPubkey: senderPubkey,
-            toPubkey: recipientPubkey,
-            lamports: amountLamports,
+        transferIx = SystemProgram.transfer({
+          fromPubkey: senderPubkey,
+          toPubkey: recipientPubkey,
+          lamports: baseUnits,
+        });
+      }
+
+      // Attach Solana Pay reference key (read-only, non-signer) for on-chain payment matching
+      if (referenceBase58 && isValidSolanaAddress(referenceBase58)) {
+        transferIx.keys.push({
+          pubkey: new PublicKey(referenceBase58),
+          isSigner: false,
+          isWritable: false,
+        });
+      }
+
+      tx.add(transferIx);
+
+      if (memo && memo.trim().length > 0) {
+        tx.add(
+          new TransactionInstruction({
+            keys: [{ pubkey: senderPubkey, isSigner: true, isWritable: false }],
+            programId: MEMO_PROGRAM_ID,
+            data: Buffer.from(memo.trim().slice(0, 128), 'utf-8'),
           })
         );
       }
 
-      const { blockhash } = await connection.getLatestBlockhash();
-      tx.recentBlockhash = blockhash;
+      const latestBlockhash = await connection.getLatestBlockhash('confirmed');
+      tx.recentBlockhash = latestBlockhash.blockhash;
       tx.feePayer = senderPubkey;
 
-      const signed = await wallet.signTransactions({
+      const signedTransactions = await wallet.signTransactions({
         transactions: [tx],
       });
 
-      const sig = await connection.sendRawTransaction(signed[0].serialize());
-      await connection.confirmTransaction(sig, 'confirmed');
+      const signedTx = signedTransactions[0];
+      const signature = await connection.sendRawTransaction(signedTx.serialize(), {
+        skipPreflight: false,
+        preflightCommitment: 'confirmed',
+      });
 
-      return { success: true, signature: sig };
+      await connection.confirmTransaction(
+        {
+          signature,
+          blockhash: latestBlockhash.blockhash,
+          lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
+        },
+        'confirmed'
+      );
+
+      return {
+        success: true,
+        signature,
+        authToken: auth.auth_token || authToken,
+      };
     });
 
-    return result as { success: boolean; signature: string };
+    return result as TransferResult;
   } catch (err: any) {
     return {
       success: false,
       signature: '',
-      error: err?.message ?? 'Transaction failed',
+      error: err?.message ?? 'Transaction failed or was rejected.',
     };
   }
 }
 
-export function shortenAddress(address: string): string {
-  if (address.length <= 10) return address;
-  return `${address.slice(0, 4)}...${address.slice(-4)}`;
+export function shortenAddress(address: string, chars = 4): string {
+  if (!address || address.length <= chars * 2 + 2) return address;
+  return `${address.slice(0, chars)}...${address.slice(-chars)}`;
 }

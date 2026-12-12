@@ -1,4 +1,10 @@
+import 'react-native-get-random-values';
 import 'react-native-url-polyfill/auto';
+import { Buffer } from 'buffer';
+if (typeof global.Buffer === 'undefined') {
+  (global as any).Buffer = Buffer;
+}
+
 import React, { useCallback } from 'react';
 import { View, Text, StyleSheet, StatusBar } from 'react-native';
 import { NavigationContainer, DefaultTheme } from '@react-navigation/native';
@@ -21,6 +27,14 @@ import * as SplashScreen from 'expo-splash-screen';
 
 import { Colors, Gradients } from './src/theme/colors';
 import { Fonts } from './src/theme/typography';
+import { useAppStore } from './src/store/useAppStore';
+import {
+  ScanIcon,
+  ChargeIcon,
+  WalletIcon,
+  ActivityIcon,
+  SettingsIcon,
+} from './src/components/Icons';
 import { PayScreen } from './src/screens/PayScreen';
 import { ChargeScreen } from './src/screens/ChargeScreen';
 import { WalletScreen } from './src/screens/WalletScreen';
@@ -29,7 +43,15 @@ import { SettingsScreen } from './src/screens/SettingsScreen';
 
 SplashScreen.preventAutoHideAsync();
 
-const Tab = createBottomTabNavigator();
+export type RootTabParamList = {
+  Pay: undefined;
+  Charge: undefined;
+  Wallet: undefined;
+  Activity: undefined;
+  Settings: undefined;
+};
+
+const Tab = createBottomTabNavigator<RootTabParamList>();
 
 const AppTheme = {
   ...DefaultTheme,
@@ -42,16 +64,11 @@ const AppTheme = {
   },
 };
 
-const TAB_ICONS: Record<string, string> = {
-  Pay: '◎',
-  Charge: '⚡',
-  Wallet: '◈',
-  Activity: '☰',
-  Settings: '⚙',
-};
-
 function TopBar() {
   const insets = useSafeAreaInsets();
+  const cluster = useAppStore((s) => s.settings.cluster);
+  const isDevnet = cluster === 'devnet';
+
   return (
     <View style={[styles.topBar, { paddingTop: insets.top + 8 }]}>
       <View style={styles.brandRow}>
@@ -65,15 +82,51 @@ function TopBar() {
         </LinearGradient>
         <Text style={styles.brandName}>AnyPay</Text>
       </View>
-      <View style={styles.networkPill}>
-        <View style={styles.liveDot} />
-        <Text style={styles.networkLabel}>Solana</Text>
+
+      <View
+        style={[
+          styles.networkPill,
+          isDevnet ? styles.networkPillDevnet : styles.networkPillMainnet,
+        ]}
+      >
+        <View
+          style={[
+            styles.liveDot,
+            { backgroundColor: isDevnet ? Colors.amber : Colors.green },
+          ]}
+        />
+        <Text
+          style={[
+            styles.networkLabel,
+            { color: isDevnet ? Colors.amber : Colors.greenDark },
+          ]}
+        >
+          {isDevnet ? 'Solana Devnet' : 'Solana Mainnet'}
+        </Text>
       </View>
     </View>
   );
 }
 
+function renderTabIcon(routeName: keyof RootTabParamList, color: string) {
+  switch (routeName) {
+    case 'Pay':
+      return <ScanIcon size={21} color={color} />;
+    case 'Charge':
+      return <ChargeIcon size={21} color={color} />;
+    case 'Wallet':
+      return <WalletIcon size={21} color={color} />;
+    case 'Activity':
+      return <ActivityIcon size={21} color={color} />;
+    case 'Settings':
+      return <SettingsIcon size={21} color={color} />;
+  }
+}
+
 function AppContent() {
+  const insets = useSafeAreaInsets();
+  const bottomPadding = Math.max(insets.bottom, 10);
+
   return (
     <View style={styles.root}>
       <StatusBar barStyle="dark-content" backgroundColor={Colors.bg} />
@@ -82,15 +135,17 @@ function AppContent() {
         <Tab.Navigator
           screenOptions={({ route }) => ({
             headerShown: false,
-            tabBarStyle: styles.tabBar,
+            tabBarStyle: [
+              styles.tabBar,
+              {
+                height: 58 + bottomPadding,
+                paddingBottom: bottomPadding,
+              },
+            ],
             tabBarActiveTintColor: Colors.accent,
             tabBarInactiveTintColor: Colors.textMuted,
             tabBarLabelStyle: styles.tabLabel,
-            tabBarIcon: ({ color }) => (
-              <Text style={[styles.tabIcon, { color }]}>
-                {TAB_ICONS[route.name] || ''}
-              </Text>
-            ),
+            tabBarIcon: ({ color }) => renderTabIcon(route.name, color),
           })}
         >
           <Tab.Screen name="Pay" component={PayScreen} />
@@ -149,20 +204,20 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   brandMark: {
-    width: 38,
-    height: 38,
-    borderRadius: 14,
+    width: 36,
+    height: 36,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
   brandLetter: {
     fontFamily: Fonts.extraBold,
-    fontSize: 19,
+    fontSize: 18,
     color: '#FFFFFF',
   },
   brandName: {
     fontFamily: Fonts.bold,
-    fontSize: 22,
+    fontSize: 21,
     color: Colors.textPrimary,
     letterSpacing: -0.3,
   },
@@ -170,39 +225,37 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: Colors.bgCard,
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 20,
     borderWidth: 1,
-    borderColor: Colors.border,
+  },
+  networkPillMainnet: {
+    backgroundColor: Colors.greenBg,
+    borderColor: 'rgba(0,168,119,0.22)',
+  },
+  networkPillDevnet: {
+    backgroundColor: Colors.amberBg,
+    borderColor: 'rgba(217,119,6,0.25)',
   },
   liveDot: {
     width: 7,
     height: 7,
     borderRadius: 4,
-    backgroundColor: Colors.green,
   },
   networkLabel: {
-    fontFamily: Fonts.medium,
+    fontFamily: Fonts.semiBold,
     fontSize: 12,
-    color: Colors.textSecondary,
   },
   tabBar: {
-    backgroundColor: Colors.bg,
+    backgroundColor: Colors.bgCard,
     borderTopWidth: 1,
     borderTopColor: Colors.border,
-    height: 70,
-    paddingTop: 6,
-    paddingBottom: 10,
+    paddingTop: 8,
   },
   tabLabel: {
     fontFamily: Fonts.semiBold,
     fontSize: 10,
     marginTop: 2,
-  },
-  tabIcon: {
-    fontSize: 20,
-    marginBottom: -2,
   },
 });

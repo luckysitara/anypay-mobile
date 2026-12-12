@@ -9,15 +9,16 @@ interface Props {
 }
 
 export function CoinGeckoAttribution({ isOnChainData = false, sourceStatus }: Props) {
-  const label = isOnChainData ? 'GeckoTerminal' : 'CoinGecko';
-  const url = isOnChainData
-    ? 'https://www.geckoterminal.com/solana'
-    : 'https://www.coingecko.com';
+  const label = isOnChainData ? 'Solana RPC & CoinGecko' : 'CoinGecko';
+  const url = 'https://www.coingecko.com';
 
   return (
-    <Pressable onPress={() => Linking.openURL(url)} style={styles.container}>
+    <Pressable
+      onPress={() => Linking.openURL(url)}
+      style={({ pressed }) => [styles.container, pressed && { opacity: 0.6 }]}
+    >
       <Text style={styles.label}>
-        Data by <Text style={styles.brand}>{label}</Text>
+        Rates by <Text style={styles.brand}>{label}</Text>
         {sourceStatus ? ` · ${sourceStatus}` : ''}
       </Text>
     </Pressable>
@@ -32,10 +33,10 @@ const styles = StyleSheet.create({
   label: {
     fontFamily: Fonts.regular,
     fontSize: 11,
-    color: Colors.mutedStone,
+    color: Colors.textMuted,
   },
   brand: {
     fontFamily: Fonts.semiBold,
-    color: Colors.graphiteSecondary,
+    color: Colors.textSecondary,
   },
 });

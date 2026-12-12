@@ -1,11 +1,5 @@
 import React from 'react';
-import {
-  Pressable,
-  Text,
-  StyleSheet,
-  Animated,
-  View,
-} from 'react-native';
+import { Pressable, Text, StyleSheet, Animated } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Colors } from '../theme/colors';
 import { Fonts } from '../theme/typography';
@@ -23,9 +17,9 @@ export function KeypadButton({ label, onPress, onLongPress, isBackspace }: Props
 
   const handlePressIn = () => {
     Animated.spring(scaleAnim, {
-      toValue: 0.94,
+      toValue: 0.93,
       useNativeDriver: true,
-      speed: 50,
+      speed: 55,
       bounciness: 4,
     }).start();
   };
@@ -34,7 +28,7 @@ export function KeypadButton({ label, onPress, onLongPress, isBackspace }: Props
     Animated.spring(scaleAnim, {
       toValue: 1,
       useNativeDriver: true,
-      speed: 50,
+      speed: 55,
       bounciness: 4,
     }).start();
   };
@@ -81,24 +75,24 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   button: {
-    height: 58,
+    height: 54,
     borderRadius: Radii.md,
-    backgroundColor: Colors.chalkSurface,
+    backgroundColor: Colors.bgCard,
     borderWidth: 1,
-    borderColor: Colors.hairlineBorder,
+    borderColor: Colors.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
   backspaceButton: {
-    backgroundColor: Colors.alabasterWell,
+    backgroundColor: Colors.bgCardLight,
   },
   label: {
     fontFamily: Fonts.semiBold,
-    fontSize: 24,
-    color: Colors.espressoInk,
+    fontSize: 22,
+    color: Colors.textPrimary,
   },
   backspaceIcon: {
-    fontSize: 22,
-    color: Colors.espressoInk,
+    fontSize: 20,
+    color: Colors.textPrimary,
   },
 });

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import {
   View,
   Text,
@@ -6,18 +6,32 @@ import {
   ScrollView,
   StyleSheet,
   Pressable,
+  RefreshControl,
+  Linking,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import * as Haptics from 'expo-haptics';
+import { useNavigation } from '@react-navigation/native';
+import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
+import type { RootTabParamList } from '../../App';
 import { Colors, Gradients, Shadows } from '../theme/colors';
 import { Fonts } from '../theme/typography';
 import { StatusChip } from '../components/StatusChip';
+import { ReceiptModal } from '../components/ReceiptModal';
+import { ExternalLinkIcon } from '../components/Icons';
 import { useAppStore } from '../store/useAppStore';
-import type { Payment } from '../types';
+import {
+  Payment,
+  formatTokenQty,
+  getExplorerTxUrl,
+} from '../types';
+import { checkReferenceOnChain, OnChainSignatureSummary } from '../services/solana';
+import { shortenAddress } from '../services/wallet';
 
-type ActivityFilter = 'all' | 'paid' | 'pending' | 'expired';
+type ActivityFilter = 'all' | 'received' | 'sent' | 'pending' | 'onchain';
 
 function timeAgo(millis: number): string {
-  const diff = Date.now() - millis;
+  const diff = Math.max(0, Date.now() - millis);
   const mins = Math.floor(diff / 60_000);
   if (mins < 1) return 'Just now';
   if (mins < 60) return `${mins}m ago`;
@@ -27,35 +41,109 @@ function timeAgo(millis: number): string {
 }
 
 export function ActivityScreen() {
+  const navigation = useNavigation<BottomTabNavigationProp<RootTabParamList>>();
   const payments = useAppStore((s) => s.payments);
+  const onChainSignatures = useAppStore((s) => s.onChainSignatures);
+  const settings = useAppStore((s) => s.settings);
+  const walletSession = useAppStore((s) => s.walletSession);
+  const updatePayment = useAppStore((s) => s.updatePayment);
+  const refreshOnChainActivity = useAppStore((s) => s.refreshOnChainActivity);
+
   const [filter, setFilter] = useState<ActivityFilter>('all');
+  const [refreshing, setRefreshing] = useState(false);
+  const [selectedReceipt, setSelectedReceipt] = useState<Payment | null>(null);
 
-  const settledPayments = useMemo(() => payments.filter((p) => p.status === 'paid'), [payments]);
-  const totalUsdc = useMemo(() => settledPayments.reduce((s, p) => s + p.totalUsdcAmount, 0), [settledPayments]);
+  const settledReceived = useMemo(
+    () => payments.filter((p) => p.direction === 'received' && p.status === 'paid'),
+    [payments]
+  );
+  const totalSettledUsdc = useMemo(
+    () => settledReceived.reduce((s, p) => s + p.totalUsdcAmount, 0),
+    [settledReceived]
+  );
 
-  const filtered = useMemo(() => {
+  const filteredPayments = useMemo(() => {
     if (filter === 'all') return payments;
-    if (filter === 'paid') return payments.filter((p) => p.status === 'paid');
-    if (filter === 'pending') return payments.filter((p) => p.status === 'pending' || p.status === 'confirming');
-    return payments.filter((p) => p.status === 'expired');
+    if (filter === 'received') return payments.filter((p) => p.direction === 'received');
+    if (filter === 'sent') return payments.filter((p) => p.direction === 'sent');
+    if (filter === 'pending') {
+      return payments.filter((p) => p.status === 'pending' || p.status === 'confirming');
+    }
+    return [];
   }, [payments, filter]);
+
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      // Re-verify any pending/confirming received charges on Solana RPC
+      const pendingCharges = payments.filter(
+        (p) => p.direction === 'received' && (p.status === 'pending' || p.status === 'confirming')
+      );
+      await Promise.all([
+        ...pendingCharges.map(async (p) => {
+          if (p.expiresAtMillis && Date.now() > p.expiresAtMillis) {
+            updatePayment(p.id, { status: 'expired' });
+            return;
+          }
+          const check = await checkReferenceOnChain(
+            p.referenceKey,
+            p.cluster,
+            settings.customRpcUrl
+          );
+          if (check.confirmed && check.signature) {
+            updatePayment(p.id, { status: 'paid', txSignature: check.signature });
+          } else if (check.found && p.status === 'pending') {
+            updatePayment(p.id, { status: 'confirming' });
+          }
+        }),
+        refreshOnChainActivity(),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [payments, settings.customRpcUrl, updatePayment, refreshOnChainActivity]);
 
   const header = () => (
     <View style={styles.headerWrap}>
       <View style={styles.volumeOuter}>
         <LinearGradient colors={[...Gradients.balanceCard]} style={styles.volumeCard}>
-          <Text style={styles.volLabel}>Total Settled</Text>
-          <Text style={styles.volAmount}>${totalUsdc.toFixed(2)}</Text>
-          <Text style={styles.volMeta}>{settledPayments.length} payment{settledPayments.length !== 1 ? 's' : ''}</Text>
+          <Text style={styles.volLabel}>Settled Merchant Volume</Text>
+          <Text style={styles.volAmount}>${totalSettledUsdc.toFixed(2)}</Text>
+          <Text style={styles.volMeta}>
+            {settledReceived.length} confirmed charge{settledReceived.length === 1 ? '' : 's'} ·{' '}
+            {payments.length} total record{payments.length === 1 ? '' : 's'}
+          </Text>
         </LinearGradient>
       </View>
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
-        {(['all', 'paid', 'pending', 'expired'] as const).map((f) => {
-          const on = filter === f;
-          const label = f === 'all' ? 'All' : f === 'paid' ? 'Paid' : f === 'pending' ? 'Pending' : 'Expired';
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.filterRow}
+      >
+        {(
+          [
+            { key: 'all', label: 'All' },
+            { key: 'received', label: 'Charges' },
+            { key: 'sent', label: 'Sent' },
+            { key: 'pending', label: 'Pending' },
+            { key: 'onchain', label: 'On-Chain' },
+          ] as const
+        ).map(({ key, label }) => {
+          const on = filter === key;
           return (
-            <Pressable key={f} onPress={() => setFilter(f)} style={[styles.filterChip, on && styles.filterOn]}>
+            <Pressable
+              key={key}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                setFilter(key);
+              }}
+              style={({ pressed }) => [
+                styles.filterChip,
+                on && styles.filterOn,
+                pressed && { opacity: 0.78 },
+              ]}
+            >
               <Text style={[styles.filterText, on && styles.filterTextOn]}>{label}</Text>
             </Pressable>
           );
@@ -64,54 +152,159 @@ export function ActivityScreen() {
     </View>
   );
 
-  const renderPayment = ({ item: p }: { item: Payment }) => (
-    <View style={styles.paymentCard}>
+  const renderPayment = ({ item: p }: { item: Payment }) => {
+    const isSent = p.direction === 'sent';
+    return (
+      <Pressable
+        onPress={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          setSelectedReceipt(p);
+        }}
+        style={({ pressed }) => [styles.paymentCard, pressed && { opacity: 0.8 }]}
+      >
+        <View style={styles.payRow}>
+          <View style={styles.payLeft}>
+            <Text style={styles.payNote} numberOfLines={1}>
+              {p.note || (isSent ? `To ${p.merchantName}` : p.merchantName)}
+            </Text>
+            <Text style={styles.payTime}>
+              {timeAgo(p.createdAtMillis)} · {isSent ? 'Sent' : 'Charge'} ·{' '}
+              {p.cluster === 'devnet' ? 'Devnet' : 'Mainnet'}
+            </Text>
+          </View>
+          <View style={styles.payRight}>
+            <Text
+              style={[
+                styles.payUsdc,
+                !isSent && p.status === 'paid' && styles.payUsdcGreen,
+              ]}
+            >
+              {isSent ? '-' : '+'}
+              {formatTokenQty(p.tokenAmount)} {p.tokenSymbol}
+            </Text>
+            <StatusChip status={p.status} />
+          </View>
+        </View>
+      </Pressable>
+    );
+  };
+
+  const renderOnChain = ({ item: tx }: { item: OnChainSignatureSummary }) => (
+    <Pressable
+      onPress={() => Linking.openURL(getExplorerTxUrl(tx.signature, settings.cluster))}
+      style={({ pressed }) => [styles.paymentCard, pressed && { opacity: 0.8 }]}
+    >
       <View style={styles.payRow}>
         <View style={styles.payLeft}>
-          <Text style={styles.payNote} numberOfLines={1}>{p.note || p.merchantName}</Text>
+          <Text style={styles.monoSig}>{shortenAddress(tx.signature, 8)}</Text>
           <Text style={styles.payTime}>
-            {timeAgo(p.createdAtMillis)} · {p.fiatCurrency.symbol}{p.fiatAmount.toLocaleString()}
+            {timeAgo(tx.blockTimeMillis)}
+            {tx.memo ? ` · ${tx.memo}` : ''}
           </Text>
         </View>
-        <View style={styles.payRight}>
-          <Text style={[styles.payUsdc, p.status === 'paid' && styles.payUsdcGreen]}>
-            +${p.totalUsdcAmount.toFixed(2)}
-          </Text>
-          <StatusChip status={p.status} />
+        <View style={styles.onChainRight}>
+          <View
+            style={[
+              styles.txPill,
+              { backgroundColor: tx.err ? Colors.redBg : Colors.greenBg },
+            ]}
+          >
+            <Text style={[styles.txPillText, { color: tx.err ? Colors.red : Colors.green }]}>
+              {tx.err ? 'Failed' : 'Confirmed'}
+            </Text>
+          </View>
+          <ExternalLinkIcon size={15} color={Colors.accent} />
         </View>
       </View>
-      {p.paidLegs.length > 0 && (
-        <View style={styles.legs}>
-          {p.paidLegs.map((l, i) => (
-            <View key={i} style={styles.legPill}>
-              <Text style={styles.legText}>{l.symbol}</Text>
-            </View>
-          ))}
-        </View>
-      )}
-    </View>
+    </Pressable>
   );
 
-  const empty = () => (
-    <View style={styles.empty}>
-      <Text style={styles.emptyTitle}>No payments yet</Text>
-      <Text style={styles.emptySub}>Create a charge to get started.</Text>
-    </View>
-  );
+  const empty = () => {
+    if (filter === 'onchain') {
+      return (
+        <View style={styles.empty}>
+          <Text style={styles.emptyTitle}>
+            {walletSession.connected ? 'No On-Chain Transactions Found' : 'Wallet Not Connected'}
+          </Text>
+          <Text style={styles.emptySub}>
+            {walletSession.connected
+              ? `Pull down to refresh recent Solana ${settings.cluster === 'devnet' ? 'Devnet' : 'Mainnet'} signatures.`
+              : 'Connect your wallet to inspect live on-chain transaction history.'}
+          </Text>
+          {!walletSession.connected ? (
+            <Pressable
+              onPress={() => navigation.navigate('Wallet')}
+              style={({ pressed }) => [styles.emptyCta, pressed && { opacity: 0.85 }]}
+            >
+              <Text style={styles.emptyCtaText}>Connect Wallet</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      );
+    }
+
+    return (
+      <View style={styles.empty}>
+        <Text style={styles.emptyTitle}>No activity yet</Text>
+        <Text style={styles.emptySub}>
+          Create a merchant charge or send a payment to see real receipts here.
+        </Text>
+        <Pressable
+          onPress={() => navigation.navigate('Charge')}
+          style={({ pressed }) => [styles.emptyCta, pressed && { opacity: 0.85 }]}
+        >
+          <Text style={styles.emptyCtaText}>Create a Charge</Text>
+        </Pressable>
+      </View>
+    );
+  };
 
   return (
-    <FlatList
-      style={styles.root}
-      contentContainerStyle={styles.content}
-      data={filtered}
-      keyExtractor={(p) => p.id}
-      renderItem={renderPayment}
-      ListHeaderComponent={header}
-      ListEmptyComponent={empty}
-      ListFooterComponent={() => <View style={{ height: 40 }} />}
-      showsVerticalScrollIndicator={false}
-      ItemSeparatorComponent={() => <View style={{ height: 8 }} />}
-    />
+    <View style={styles.root}>
+      {filter === 'onchain' ? (
+        <FlatList
+          style={styles.root}
+          contentContainerStyle={styles.content}
+          data={onChainSignatures}
+          keyExtractor={(tx) => tx.signature}
+          renderItem={renderOnChain}
+          ListHeaderComponent={header}
+          ListEmptyComponent={empty}
+          ListFooterComponent={() => <View style={{ height: 36 }} />}
+          showsVerticalScrollIndicator={false}
+          ItemSeparatorComponent={() => <View style={{ height: 8 }} />}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              tintColor={Colors.accent}
+            />
+          }
+        />
+      ) : (
+        <FlatList
+          style={styles.root}
+          contentContainerStyle={styles.content}
+          data={filteredPayments}
+          keyExtractor={(p) => p.id}
+          renderItem={renderPayment}
+          ListHeaderComponent={header}
+          ListEmptyComponent={empty}
+          ListFooterComponent={() => <View style={{ height: 36 }} />}
+          showsVerticalScrollIndicator={false}
+          ItemSeparatorComponent={() => <View style={{ height: 8 }} />}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              tintColor={Colors.accent}
+            />
+          }
+        />
+      )}
+
+      <ReceiptModal payment={selectedReceipt} onClose={() => setSelectedReceipt(null)} />
+    </View>
   );
 }
 
@@ -122,35 +315,66 @@ const styles = StyleSheet.create({
 
   volumeOuter: { borderRadius: 24, overflow: 'hidden', ...Shadows.medium },
   volumeCard: { borderRadius: 24, padding: 24 },
-  volLabel: { fontFamily: Fonts.medium, fontSize: 14, color: Colors.textSecondary },
-  volAmount: { fontFamily: Fonts.extraBold, fontSize: 36, color: Colors.green, marginTop: 4 },
-  volMeta: { fontFamily: Fonts.regular, fontSize: 13, color: Colors.textMuted, marginTop: 4 },
+  volLabel: { fontFamily: Fonts.medium, fontSize: 13, color: Colors.onDarkSecondary },
+  volAmount: { fontFamily: Fonts.extraBold, fontSize: 36, color: Colors.greenBright, marginTop: 4 },
+  volMeta: { fontFamily: Fonts.regular, fontSize: 13, color: Colors.onDarkMuted, marginTop: 4 },
 
   filterRow: { gap: 8 },
   filterChip: {
-    paddingHorizontal: 16, paddingVertical: 9, borderRadius: 20,
-    backgroundColor: Colors.bgCard, borderWidth: 1, borderColor: Colors.border,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 20,
+    backgroundColor: Colors.bgCard,
+    borderWidth: 1,
+    borderColor: Colors.border,
   },
   filterOn: { backgroundColor: Colors.accent, borderColor: Colors.accent },
   filterText: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.textSecondary },
   filterTextOn: { color: '#FFFFFF' },
 
   paymentCard: {
-    backgroundColor: Colors.bgCard, borderRadius: 18, padding: 16,
-    borderWidth: 1, borderColor: Colors.border,
+    backgroundColor: Colors.bgCard,
+    borderRadius: 18,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: Colors.border,
   },
-  payRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
+  payRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 },
   payLeft: { flex: 1, gap: 3 },
-  payNote: { fontFamily: Fonts.semiBold, fontSize: 16, color: Colors.textPrimary },
-  payTime: { fontFamily: Fonts.regular, fontSize: 13, color: Colors.textMuted },
-  payRight: { alignItems: 'flex-end', gap: 4 },
-  payUsdc: { fontFamily: Fonts.bold, fontSize: 17, color: Colors.textPrimary },
+  payNote: { fontFamily: Fonts.semiBold, fontSize: 15, color: Colors.textPrimary },
+  monoSig: { fontFamily: Fonts.mono, fontSize: 13, color: Colors.textPrimary },
+  payTime: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted },
+  payRight: { alignItems: 'flex-end', gap: 5 },
+  payUsdc: { fontFamily: Fonts.bold, fontSize: 15, color: Colors.textPrimary },
   payUsdcGreen: { color: Colors.green },
-  legs: { flexDirection: 'row', gap: 6, marginTop: 12 },
-  legPill: { backgroundColor: Colors.bgCardLight, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
-  legText: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.textSecondary },
+  onChainRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  txPill: { borderRadius: 999, paddingHorizontal: 10, paddingVertical: 3 },
+  txPillText: { fontFamily: Fonts.semiBold, fontSize: 11 },
 
-  empty: { alignItems: 'center', paddingVertical: 48, gap: 8 },
-  emptyTitle: { fontFamily: Fonts.semiBold, fontSize: 18, color: Colors.textPrimary },
-  emptySub: { fontFamily: Fonts.regular, fontSize: 14, color: Colors.textSecondary },
+  empty: {
+    alignItems: 'center',
+    paddingVertical: 40,
+    paddingHorizontal: 20,
+    gap: 10,
+    backgroundColor: Colors.bgCard,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  emptyTitle: { fontFamily: Fonts.bold, fontSize: 17, color: Colors.textPrimary },
+  emptySub: {
+    fontFamily: Fonts.regular,
+    fontSize: 13,
+    color: Colors.textSecondary,
+    textAlign: 'center',
+    lineHeight: 20,
+  },
+  emptyCta: {
+    marginTop: 6,
+    backgroundColor: Colors.accent,
+    paddingHorizontal: 20,
+    paddingVertical: 11,
+    borderRadius: 12,
+  },
+  emptyCtaText: { fontFamily: Fonts.bold, fontSize: 14, color: '#FFFFFF' },
 });

@@ -9,9 +9,9 @@ interface Props {
 }
 
 const safetyConfig: Record<TokenSafetyStatus, { bg: string; text: string; label: string }> = {
-  verified_safe: { bg: Colors.sageWash, text: Colors.emeraldOnWash, label: 'Safe' },
-  caution: { bg: Colors.amberWash, text: Colors.amberOnWash, label: 'Caution' },
-  blocked: { bg: Colors.crimsonWash, text: Colors.crimsonOnWash, label: 'Blocked' },
+  verified_safe: { bg: Colors.greenBg, text: Colors.green, label: 'Verified' },
+  caution: { bg: Colors.amberBg, text: Colors.amber, label: 'Unverified' },
+  blocked: { bg: Colors.redBg, text: Colors.red, label: 'Blocked' },
 };
 
 export function SafetyPill({ status }: Props) {
