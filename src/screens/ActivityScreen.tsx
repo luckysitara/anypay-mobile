@@ -21,7 +21,7 @@ import { ReceiptModal } from '../components/ReceiptModal';
 import { ExternalLinkIcon } from '../components/Icons';
 import { useAppStore } from '../store/useAppStore';
 import { Payment, formatTokenQty, getExplorerTxUrl } from '../types';
-import { checkReferenceOnChain, OnChainSignatureSummary } from '../services/solana';
+import { getPaymentStatus, OnChainSignatureSummary } from '../services/api';
 import { shortenAddress } from '../services/wallet';
 
 type ActivityFilter = 'all' | 'received' | 'sent' | 'pending' | 'onchain';
@@ -76,19 +76,16 @@ export function ActivityScreen() {
       );
       await Promise.all([
         ...pendingCharges.map(async (p) => {
-          if (p.expiresAtMillis && Date.now() > p.expiresAtMillis) {
-            updatePayment(p.id, { status: 'expired' });
-            return;
-          }
-          const check = await checkReferenceOnChain(
-            p.referenceKey,
-            p.cluster,
-            settings.customRpcUrl
-          );
-          if (check.confirmed && check.signature) {
-            updatePayment(p.id, { status: 'paid', txSignature: check.signature });
-          } else if (check.found && p.status === 'pending') {
-            updatePayment(p.id, { status: 'confirming' });
+          try {
+            const res = await getPaymentStatus(p.id, settings.backendBaseUrl);
+            if (res.payment) {
+              updatePayment(p.id, {
+                status: res.payment.status,
+                txSignature: res.payment.txSignature,
+              });
+            }
+          } catch {
+            // Skip unreachable
           }
         }),
         refreshOnChainActivity(),
@@ -96,7 +93,7 @@ export function ActivityScreen() {
     } finally {
       setRefreshing(false);
     }
-  }, [payments, settings.customRpcUrl, updatePayment, refreshOnChainActivity]);
+  }, [payments, settings.backendBaseUrl, updatePayment, refreshOnChainActivity]);
 
   const header = () => (
     <View style={styles.headerWrap}>

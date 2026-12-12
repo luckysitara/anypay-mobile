@@ -1,13 +1,13 @@
 const JUPITER_API_BASE = 'https://api.jup.ag/swap/v1';
-const JUPITER_API_KEY = process.env.EXPO_PUBLIC_JUPITER_API_KEY?.trim() || '';
 
 function jupHeaders(): Record<string, string> {
+  const apiKey = (process.env.JUPITER_API_KEY || '').trim();
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'Content-Type': 'application/json',
   };
-  if (JUPITER_API_KEY) {
-    headers['x-api-key'] = JUPITER_API_KEY;
+  if (apiKey) {
+    headers['x-api-key'] = apiKey;
   }
   return headers;
 }
@@ -21,44 +21,23 @@ export interface JupiterQuoteResponse {
   swapMode: 'ExactIn' | 'ExactOut';
   slippageBps: number;
   priceImpactPct: string;
-  routePlan: Array<{
-    swapInfo: {
-      ammKey: string;
-      label?: string;
-      inputMint: string;
-      outputMint: string;
-      inAmount: string;
-      outAmount: string;
-    };
-    percent: number;
-  }>;
+  routePlan: any[];
   [key: string]: any;
 }
 
-export interface GetQuoteParams {
+export async function getJupiterQuote(params: {
   inputMint: string;
   outputMint: string;
-  /** Integer base units (for ExactIn = input base units; for ExactOut = desired output base units) */
   amountBaseUnits: string;
   swapMode?: 'ExactIn' | 'ExactOut';
   slippageBps?: number;
-}
-
-export async function getJupiterQuote(params: GetQuoteParams): Promise<JupiterQuoteResponse> {
-  const {
-    inputMint,
-    outputMint,
-    amountBaseUnits,
-    swapMode = 'ExactOut',
-    slippageBps = 75,
-  } = params;
-
+}): Promise<JupiterQuoteResponse> {
   const qs = new URLSearchParams({
-    inputMint,
-    outputMint,
-    amount: amountBaseUnits,
-    swapMode,
-    slippageBps: String(slippageBps),
+    inputMint: params.inputMint,
+    outputMint: params.outputMint,
+    amount: params.amountBaseUnits,
+    swapMode: params.swapMode ?? 'ExactOut',
+    slippageBps: String(params.slippageBps ?? 75),
   });
 
   const res = await fetch(`${JUPITER_API_BASE}/quote?${qs.toString()}`, {
@@ -67,28 +46,18 @@ export async function getJupiterQuote(params: GetQuoteParams): Promise<JupiterQu
   });
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Jupiter quote failed (${res.status}): ${errText.slice(0, 120)}`);
+    const text = await res.text().catch(() => '');
+    throw new Error(`Jupiter quote failed (${res.status}): ${text.slice(0, 140)}`);
   }
 
   return (await res.json()) as JupiterQuoteResponse;
 }
 
-export interface BuildSwapTxParams {
+export async function buildJupiterSwapTx(params: {
   quoteResponse: JupiterQuoteResponse;
   userPublicKey: string;
-  /** Optional recipient SPL Associated Token Account for atomic Pay-with-Any-Token settlements */
   destinationTokenAccount?: string;
-}
-
-export interface BuildSwapTxResult {
-  swapTransaction: string; // base64-encoded VersionedTransaction
-  lastValidBlockHeight: number;
-}
-
-export async function buildJupiterSwapTransaction(
-  params: BuildSwapTxParams
-): Promise<BuildSwapTxResult> {
+}): Promise<{ swapTransaction: string; lastValidBlockHeight: number }> {
   const body: Record<string, any> = {
     quoteResponse: params.quoteResponse,
     userPublicKey: params.userPublicKey,
@@ -108,13 +77,13 @@ export async function buildJupiterSwapTransaction(
   });
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Jupiter swap build failed (${res.status}): ${errText.slice(0, 120)}`);
+    const text = await res.text().catch(() => '');
+    throw new Error(`Jupiter swap build failed (${res.status}): ${text.slice(0, 140)}`);
   }
 
-  const json = await res.json();
+  const json = (await res.json()) as any;
   if (!json.swapTransaction) {
-    throw new Error('Jupiter did not return a swap transaction.');
+    throw new Error('Jupiter did not return swapTransaction');
   }
 
   return {

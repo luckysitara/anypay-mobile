@@ -71,14 +71,9 @@ export function SettingsScreen({ onClose }: Props) {
 
   const handleTestBackend = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const url = backendUrlDraft.trim();
-    if (!url) {
-      setBackendTestResult('Enter a backend URL first');
-      return;
-    }
     setBackendTestResult('Checking...');
     try {
-      setBackendTestResult(await api.fetchHealth(url));
+      setBackendTestResult(await api.fetchHealth(backendUrlDraft.trim() || undefined));
     } catch (e: any) {
       setBackendTestResult(e?.message ?? 'Backend unreachable');
     }
@@ -300,12 +295,12 @@ export function SettingsScreen({ onClose }: Props) {
           </View>
         </View>
 
-        {/* Optional Backend & Webhook */}
+        {/* AnyPay Backend & Webhook */}
         <View style={styles.card}>
-          <Text style={styles.heading}>Backend & Webhook (Optional)</Text>
+          <Text style={styles.heading}>AnyPay Backend API</Text>
 
           <View style={styles.inputGroup}>
-            <Text style={styles.label}>Backend URL</Text>
+            <Text style={styles.label}>Backend URL (blank uses default)</Text>
             <TextInput
               style={styles.input}
               value={backendUrlDraft}
@@ -313,7 +308,7 @@ export function SettingsScreen({ onClose }: Props) {
                 setBackendUrlDraft(v);
                 updateSettings((s) => ({ ...s, backendBaseUrl: v.trim() }));
               }}
-              placeholder="https://api.your-store.com"
+              placeholder={api.resolveApiBaseUrl()}
               placeholderTextColor={Colors.textMuted}
               autoCapitalize="none"
               autoCorrect={false}

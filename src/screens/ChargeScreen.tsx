@@ -33,8 +33,7 @@ import {
   USDC_MINT_BY_CLUSTER,
   formatFiatAmount,
 } from '../types';
-import { generateReferenceKey, isValidSolanaAddress } from '../services/wallet';
-import { checkReferenceOnChain } from '../services/solana';
+import { isValidSolanaAddress } from '../services/wallet';
 import * as api from '../services/api';
 
 const PRESETS_BY_CURRENCY: Record<string, number[]> = {
@@ -98,7 +97,9 @@ export function ChargeScreen() {
 
   const inputRef = useRef<TextInput>(null);
   const [tipPercent, setTipPercent] = useState<number>(0);
+  const [creatingCharge, setCreatingCharge] = useState(false);
   const [activeChargeId, setActiveChargeId] = useState<string | null>(null);
+  const [activeQrUrl, setActiveQrUrl] = useState<string>('');
   const [copiedLink, setCopiedLink] = useState(false);
   const [receiptPayment, setReceiptPayment] = useState<Payment | null>(null);
 
@@ -119,6 +120,7 @@ export function ChargeScreen() {
   const usdcMint = USDC_MINT_BY_CLUSTER[settings.cluster];
 
   const activeSolanaPayUrl = useMemo(() => {
+    if (activeQrUrl) return activeQrUrl;
     if (!activeCharge) return '';
     return buildSolanaPayUrl({
       recipientAddress: activeCharge.merchantAddress,
@@ -131,8 +133,9 @@ export function ChargeScreen() {
         `${formatFiatAmount(activeCharge.fiatCurrency, activeCharge.fiatAmount)} charge`,
       memo: `anypay:${activeCharge.id}`,
     });
-  }, [activeCharge]);
+  }, [activeCharge, activeQrUrl]);
 
+  // Poll backend GET /api/payments/:id (server checks Helius RPC & fires webhooks)
   useEffect(() => {
     if (!activeCharge || activeCharge.status === 'paid' || activeCharge.status === 'expired') {
       return;
@@ -141,27 +144,21 @@ export function ChargeScreen() {
     let cancelled = false;
     const poll = async () => {
       if (cancelled) return;
-      if (activeCharge.expiresAtMillis && Date.now() > activeCharge.expiresAtMillis) {
-        updatePayment(activeCharge.id, { status: 'expired' });
-        return;
-      }
-
-      const check = await checkReferenceOnChain(
-        activeCharge.referenceKey,
-        activeCharge.cluster,
-        settings.customRpcUrl
-      );
-      if (cancelled) return;
-
-      if (check.confirmed && check.signature) {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        updatePayment(activeCharge.id, {
-          status: 'paid',
-          txSignature: check.signature,
-        });
-        refreshTokens();
-      } else if (check.found && activeCharge.status === 'pending') {
-        updatePayment(activeCharge.id, { status: 'confirming' });
+      try {
+        const res = await api.getPaymentStatus(activeCharge.id, settings.backendBaseUrl);
+        if (cancelled || !res.payment) return;
+        if (res.payment.status === 'paid' && res.payment.txSignature) {
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          updatePayment(activeCharge.id, {
+            status: 'paid',
+            txSignature: res.payment.txSignature,
+          });
+          refreshTokens();
+        } else if (res.payment.status !== activeCharge.status) {
+          updatePayment(activeCharge.id, { status: res.payment.status });
+        }
+      } catch {
+        // Keep polling on transient error
       }
     };
 
@@ -174,10 +171,7 @@ export function ChargeScreen() {
   }, [
     activeCharge?.id,
     activeCharge?.status,
-    activeCharge?.referenceKey,
-    activeCharge?.cluster,
-    activeCharge?.expiresAtMillis,
-    settings.customRpcUrl,
+    settings.backendBaseUrl,
     updatePayment,
     refreshTokens,
   ]);
@@ -208,55 +202,53 @@ export function ChargeScreen() {
       );
       return;
     }
-    if (totalFiat <= 0 || totalUsdc <= 0) return;
+    if (totalFiat <= 0 || totalUsdc <= 0 || creatingCharge) return;
 
-    const paymentId = `ap_${Date.now()}`;
-    const referenceKey = generateReferenceKey();
-    const now = Date.now();
-    const noteWithTip =
-      tipPercent > 0
-        ? [chargeNote.trim(), `Includes ${tipPercent}% tip`].filter(Boolean).join(' · ')
-        : chargeNote.trim();
-
-    const newPayment: Payment = {
-      id: paymentId,
-      referenceKey,
-      direction: 'received',
-      merchantName: settings.merchantName.trim() || 'Merchant',
-      merchantAddress: recipientAddress,
-      fiatAmount: Number(totalFiat.toFixed(2)),
-      fiatCurrency: selectedCurrency,
-      exchangeRatePerUsdc: ratePerUsdc,
-      tokenSymbol: 'USDC',
-      mintAddress: usdcMint,
-      tokenAmount: Number(totalUsdc.toFixed(6)),
-      totalUsdcAmount: Number(totalUsdc.toFixed(6)),
-      note: noteWithTip,
-      status: 'pending',
-      txSignature: null,
-      cluster: settings.cluster,
-      createdAtMillis: now,
-      expiresAtMillis: now + 15 * 60_000,
-    };
-
-    addPayment(newPayment);
-    setActiveChargeId(paymentId);
-
-    if (settings.backendBaseUrl.trim()) {
-      api
-        .registerPaymentOnBackend(settings.backendBaseUrl.trim(), {
+    setCreatingCharge(true);
+    try {
+      const created = await api.createPaymentOnBackend(
+        {
           merchantAddress: recipientAddress,
-          referenceKey,
-          usdcAmount: newPayment.tokenAmount,
-          fiatAmount: newPayment.fiatAmount,
+          merchantName: settings.merchantName.trim() || 'Merchant',
+          fiatAmount: subtotalFiat,
           fiatCurrencyCode: selectedCurrency.code,
-          note: newPayment.note,
-          merchantName: newPayment.merchantName,
+          tipPercent,
+          note: chargeNote.trim(),
           webhookUrl: settings.defaultWebhookUrl.trim() || undefined,
-        })
-        .catch(() => {
-          // On-chain polling continues independently
-        });
+          cluster: settings.cluster,
+        },
+        settings.backendBaseUrl
+      );
+
+      const bp = created.payment;
+      const newPayment: Payment = {
+        id: bp.id,
+        referenceKey: bp.referenceKey,
+        direction: 'received',
+        merchantName: bp.merchantName,
+        merchantAddress: bp.merchantAddress,
+        fiatAmount: bp.fiatAmount,
+        fiatCurrency: selectedCurrency,
+        exchangeRatePerUsdc: bp.exchangeRatePerUsdc,
+        tokenSymbol: bp.tokenSymbol,
+        mintAddress: bp.mintAddress || usdcMint,
+        tokenAmount: bp.tokenAmount,
+        totalUsdcAmount: bp.totalUsdcAmount,
+        note: bp.note,
+        status: bp.status,
+        txSignature: bp.txSignature,
+        cluster: bp.cluster,
+        createdAtMillis: bp.createdAtMillis,
+        expiresAtMillis: bp.expiresAtMillis,
+      };
+
+      addPayment(newPayment);
+      setActiveQrUrl(created.solanaPayUrl);
+      setActiveChargeId(newPayment.id);
+    } catch (err: any) {
+      Alert.alert('Unable to Create Charge', err?.message || 'Could not reach AnyPay backend.');
+    } finally {
+      setCreatingCharge(false);
     }
   };
 
@@ -282,6 +274,7 @@ export function ChargeScreen() {
   const handleNewCharge = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setActiveChargeId(null);
+    setActiveQrUrl('');
     setAmountInput('0');
     setChargeNote('');
     setTipPercent(0);

@@ -1,32 +1,23 @@
 import { Buffer } from 'buffer';
 import {
-  Connection,
   Keypair,
   PublicKey,
-  SystemProgram,
   Transaction,
-  TransactionInstruction,
   VersionedTransaction,
 } from '@solana/web3.js';
-import {
-  createAssociatedTokenAccountInstruction,
-  createTransferInstruction,
-  getAssociatedTokenAddress,
-} from '@solana/spl-token';
 import type { Cluster } from '../types';
-import { fetchMintDecimals, getRpcUrl } from './solana';
 import {
-  buildJupiterSwapTransaction,
   JupiterQuoteResponse,
-} from './jupiter';
+  buildSwapTxOnBackend,
+  buildTransferTxOnBackend,
+  submitSignedTxOnBackend,
+} from './api';
 
 const APP_IDENTITY = {
   name: 'AnyPay',
   uri: 'https://anypay.app',
   icon: 'favicon.ico',
 };
-
-const MEMO_PROGRAM_ID = new PublicKey('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr');
 
 export interface ConnectResult {
   success: boolean;
@@ -45,7 +36,7 @@ export interface TransferParams {
   referenceBase58?: string;
   memo?: string;
   authToken?: string;
-  customRpcUrl?: string;
+  backendBaseUrl?: string;
 }
 
 export interface SwapPaymentParams {
@@ -54,7 +45,7 @@ export interface SwapPaymentParams {
   outputMint: string;
   quoteResponse: JupiterQuoteResponse;
   authToken?: string;
-  customRpcUrl?: string;
+  backendBaseUrl?: string;
 }
 
 export interface TransferResult {
@@ -199,6 +190,12 @@ export async function deauthorizeWallet(authToken?: string): Promise<void> {
   }
 }
 
+/**
+ * Direct SOL/SPL transfer:
+ * 1) Backend builds unsigned tx via Helius RPC (handles ATA, decimals, reference, memo)
+ * 2) User signs locally in their Solana wallet via MWA
+ * 3) Backend broadcasts & confirms via Helius RPC
+ */
 export async function signAndSendTransfer(params: TransferParams): Promise<TransferResult> {
   const {
     cluster,
@@ -209,7 +206,7 @@ export async function signAndSendTransfer(params: TransferParams): Promise<Trans
     referenceBase58,
     memo,
     authToken,
-    customRpcUrl,
+    backendBaseUrl,
   } = params;
 
   if (!isValidSolanaAddress(recipientBase58)) {
@@ -229,114 +226,47 @@ export async function signAndSendTransfer(params: TransferParams): Promise<Trans
   }
 
   try {
-    const rpcUrl = getRpcUrl(cluster, customRpcUrl);
-    const connection = new Connection(rpcUrl, 'confirmed');
-    const recipientPubkey = new PublicKey(recipientBase58.trim());
-    const resolvedDecimals = splMint
-      ? (decimals ?? (await fetchMintDecimals(splMint, cluster, customRpcUrl)))
-      : 9;
-
-    const baseUnits = BigInt(Math.round(uiAmount * Math.pow(10, resolvedDecimals)));
-    if (baseUnits <= 0n) {
-      return { success: false, signature: '', error: 'Amount is too small to transfer.' };
-    }
-
     const result = await transact(async (wallet: any) => {
       const auth = await authorizeSession(wallet, cluster, authToken);
       const account = auth.accounts?.[0];
       if (!account?.address) {
         throw new Error('Wallet returned no authorized account.');
       }
-
       const senderPubkey = decodeAccountPublicKey(account.address);
-      const tx = new Transaction();
-      let transferIx: TransactionInstruction;
 
-      if (splMint) {
-        const mintPubkey = new PublicKey(splMint);
-        const senderAta = await getAssociatedTokenAddress(mintPubkey, senderPubkey);
-        const recipientAta = await getAssociatedTokenAddress(mintPubkey, recipientPubkey);
-
-        const [senderAtaInfo, recipientAtaInfo] = await Promise.all([
-          connection.getAccountInfo(senderAta),
-          connection.getAccountInfo(recipientAta),
-        ]);
-
-        if (!senderAtaInfo) {
-          throw new Error('Your wallet does not hold an account for this token.');
-        }
-
-        if (!recipientAtaInfo) {
-          tx.add(
-            createAssociatedTokenAccountInstruction(
-              senderPubkey,
-              recipientAta,
-              recipientPubkey,
-              mintPubkey
-            )
-          );
-        }
-
-        transferIx = createTransferInstruction(
-          senderAta,
-          recipientAta,
-          senderPubkey,
-          baseUnits
-        );
-      } else {
-        transferIx = SystemProgram.transfer({
-          fromPubkey: senderPubkey,
-          toPubkey: recipientPubkey,
-          lamports: baseUnits,
-        });
-      }
-
-      if (referenceBase58 && isValidSolanaAddress(referenceBase58)) {
-        transferIx.keys.push({
-          pubkey: new PublicKey(referenceBase58),
-          isSigner: false,
-          isWritable: false,
-        });
-      }
-
-      tx.add(transferIx);
-
-      if (memo && memo.trim().length > 0) {
-        tx.add(
-          new TransactionInstruction({
-            keys: [{ pubkey: senderPubkey, isSigner: true, isWritable: false }],
-            programId: MEMO_PROGRAM_ID,
-            data: Buffer.from(memo.trim().slice(0, 128), 'utf-8'),
-          })
-        );
-      }
-
-      const latestBlockhash = await connection.getLatestBlockhash('confirmed');
-      tx.recentBlockhash = latestBlockhash.blockhash;
-      tx.feePayer = senderPubkey;
-
-      const signedTransactions = await wallet.signTransactions({
-        transactions: [tx],
-      });
-
-      const signedTx = signedTransactions[0];
-      const signature = await connection.sendRawTransaction(signedTx.serialize(), {
-        skipPreflight: false,
-        preflightCommitment: 'confirmed',
-      });
-
-      await connection.confirmTransaction(
+      const built = await buildTransferTxOnBackend(
         {
-          signature,
-          blockhash: latestBlockhash.blockhash,
-          lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
+          cluster,
+          sender: senderPubkey.toBase58(),
+          recipient: recipientBase58.trim(),
+          uiAmount,
+          splMint,
+          decimals,
+          reference: referenceBase58,
+          memo,
         },
-        'confirmed'
+        backendBaseUrl
+      );
+
+      const unsignedTx = Transaction.from(Buffer.from(built.transactionBase64, 'base64'));
+      const signedTransactions = await wallet.signTransactions({
+        transactions: [unsignedTx],
+      });
+
+      const signedBase64 = Buffer.from(signedTransactions[0].serialize()).toString('base64');
+      const submitted = await submitSignedTxOnBackend(
+        {
+          cluster,
+          signedTransactionBase64: signedBase64,
+          blockhash: built.blockhash,
+          lastValidBlockHeight: built.lastValidBlockHeight,
+        },
+        backendBaseUrl
       );
 
       return {
         success: true,
-        signature,
+        signature: submitted.signature,
         authToken: auth.auth_token || authToken,
       };
     });
@@ -352,8 +282,10 @@ export async function signAndSendTransfer(params: TransferParams): Promise<Trans
 }
 
 /**
- * Pay-With-Any-Token via live Jupiter Swap v1:
- * Swaps customer's chosen token directly into the recipient's destination SPL token account.
+ * Pay-With-Any-Token via Backend Jupiter Swap v1:
+ * 1) Backend builds VersionedTransaction using server-side Jupiter API key
+ * 2) User signs locally in their Solana wallet via MWA
+ * 3) Backend broadcasts & confirms via Helius RPC
  */
 export async function signAndSendSwapPayment(
   params: SwapPaymentParams
@@ -364,7 +296,7 @@ export async function signAndSendSwapPayment(
     outputMint,
     quoteResponse,
     authToken,
-    customRpcUrl,
+    backendBaseUrl,
   } = params;
 
   if (cluster !== 'mainnet-beta') {
@@ -388,21 +320,6 @@ export async function signAndSendSwapPayment(
   }
 
   try {
-    const rpcUrl = getRpcUrl(cluster, customRpcUrl);
-    const connection = new Connection(rpcUrl, 'confirmed');
-    const recipientPubkey = new PublicKey(recipientBase58.trim());
-    const outputMintPubkey = new PublicKey(outputMint);
-    const recipientAta = await getAssociatedTokenAddress(outputMintPubkey, recipientPubkey);
-
-    const recipientAtaInfo = await connection.getAccountInfo(recipientAta);
-    if (!recipientAtaInfo) {
-      return {
-        success: false,
-        signature: '',
-        error: 'Recipient does not have a USDC token account initialized yet for Jupiter direct swap.',
-      };
-    }
-
     const result = await transact(async (wallet: any) => {
       const auth = await authorizeSession(wallet, cluster, authToken);
       const account = auth.accounts?.[0];
@@ -411,38 +328,38 @@ export async function signAndSendSwapPayment(
       }
       const senderPubkey = decodeAccountPublicKey(account.address);
 
-      const built = await buildJupiterSwapTransaction({
-        quoteResponse,
-        userPublicKey: senderPubkey.toBase58(),
-        destinationTokenAccount: recipientAta.toBase58(),
-      });
+      const built = await buildSwapTxOnBackend(
+        {
+          cluster,
+          sender: senderPubkey.toBase58(),
+          recipient: recipientBase58.trim(),
+          outputMint,
+          quoteResponse,
+        },
+        backendBaseUrl
+      );
 
-      const txBytes = Buffer.from(built.swapTransaction, 'base64');
-      const versionedTx = VersionedTransaction.deserialize(txBytes);
-
+      const versionedTx = VersionedTransaction.deserialize(
+        Buffer.from(built.transactionBase64, 'base64')
+      );
       const signedTransactions = await wallet.signTransactions({
         transactions: [versionedTx],
       });
 
-      const signedTx = signedTransactions[0];
-      const signature = await connection.sendRawTransaction(signedTx.serialize(), {
-        skipPreflight: false,
-        preflightCommitment: 'confirmed',
-      });
-
-      const latestBlockhash = await connection.getLatestBlockhash('confirmed');
-      await connection.confirmTransaction(
+      const signedBase64 = Buffer.from(signedTransactions[0].serialize()).toString('base64');
+      const submitted = await submitSignedTxOnBackend(
         {
-          signature,
-          blockhash: latestBlockhash.blockhash,
-          lastValidBlockHeight: built.lastValidBlockHeight || latestBlockhash.lastValidBlockHeight,
+          cluster,
+          signedTransactionBase64: signedBase64,
+          blockhash: built.blockhash,
+          lastValidBlockHeight: built.lastValidBlockHeight,
         },
-        'confirmed'
+        backendBaseUrl
       );
 
       return {
         success: true,
-        signature,
+        signature: submitted.signature,
         authToken: auth.auth_token || authToken,
       };
     });

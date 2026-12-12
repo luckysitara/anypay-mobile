@@ -291,7 +291,7 @@ export function HomeScreen() {
         decimals: selectedSendToken.decimals,
         memo: sendMemoInput.trim() || undefined,
         authToken: walletSession.authToken || undefined,
-        customRpcUrl: settings.customRpcUrl,
+        backendBaseUrl: settings.backendBaseUrl,
       });
 
       if (result.success) {

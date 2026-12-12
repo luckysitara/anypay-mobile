@@ -14,3 +14,10 @@ ios/
 .env
 .env.local
 .env.production
+
+backend/node_modules/
+backend/dist/
+backend/data/
+backend/.env
+backend/.env.local
+backend/.env.production

@@ -1,62 +1,297 @@
 import axios from 'axios';
-import type { RateSnapshot } from '../types';
+import type { Cluster, PaymentStatus, RateSnapshot, WalletToken } from '../types';
 
-const DEFAULT_TIMEOUT = 10_000;
+const DEFAULT_TIMEOUT = 15_000;
+const ENV_API_BASE_URL = (process.env.EXPO_PUBLIC_API_BASE_URL || 'http://127.0.0.1:3088').trim();
 
-function client(baseUrl: string) {
+export function resolveApiBaseUrl(overrideUrl?: string): string {
+  const candidate = overrideUrl?.trim() || ENV_API_BASE_URL;
+  return candidate.replace(/\/+$/, '');
+}
+
+function client(overrideUrl?: string) {
   return axios.create({
-    baseURL: baseUrl.replace(/\/+$/, ''),
+    baseURL: resolveApiBaseUrl(overrideUrl),
     timeout: DEFAULT_TIMEOUT,
   });
 }
 
-export async function fetchHealth(baseUrl: string): Promise<string> {
-  const res = await client(baseUrl).get('/api/health');
-  return res.data.status === 'ok'
-    ? `Healthy${res.data.rpcLatency != null ? ` · RPC ${res.data.rpcLatency}ms` : ''}`
-    : 'Backend returned non-OK status';
+function extractApiError(err: any, fallback: string): string {
+  const serverMsg = err?.response?.data?.error;
+  if (typeof serverMsg === 'string' && serverMsg.trim()) return serverMsg;
+  const msg = String(err?.message || '');
+  if (msg.includes('Network Error') || msg.includes('ECONNREFUSED') || msg.includes('timeout')) {
+    return 'Cannot reach AnyPay backend. Check internet / Backend URL in Settings.';
+  }
+  return msg || fallback;
 }
 
-export async function fetchRates(baseUrl: string): Promise<RateSnapshot> {
-  const res = await client(baseUrl).get('/api/rates');
-  return {
-    ratesPerUsdc: res.data.ratesPerUsdc,
-    sourceLabel: res.data.source ?? 'Backend Live',
-    isLiveFromCoinGecko: true,
-    updatedAtMillis: Date.now(),
-  };
+export interface TokenPriceData {
+  symbol: string;
+  usdPrice: number;
+  change24hPct: number;
 }
 
-export async function registerPaymentOnBackend(
-  baseUrl: string,
+export interface RatesResponse {
+  ratesPerUsdc: Record<string, number>;
+  prices: Record<string, TokenPriceData>;
+  sourceLabel: string;
+  isLiveFromCoinGecko: boolean;
+  updatedAtMillis: number;
+}
+
+export interface OnChainSignatureSummary {
+  signature: string;
+  blockTimeMillis: number;
+  err: boolean;
+  memo: string | null;
+}
+
+export interface JupiterQuoteResponse {
+  inputMint: string;
+  inAmount: string;
+  outputMint: string;
+  outAmount: string;
+  otherAmountThreshold: string;
+  swapMode: 'ExactIn' | 'ExactOut';
+  slippageBps: number;
+  priceImpactPct: string;
+  routePlan: any[];
+  [key: string]: any;
+}
+
+export interface BackendPaymentRecord {
+  id: string;
+  referenceKey: string;
+  direction: 'received' | 'sent';
+  merchantName: string;
+  merchantAddress: string;
+  fiatAmount: number;
+  fiatCurrencyCode: string;
+  fiatCurrencySymbol: string;
+  exchangeRatePerUsdc: number;
+  tokenSymbol: string;
+  mintAddress?: string;
+  tokenAmount: number;
+  totalUsdcAmount: number;
+  note: string;
+  status: PaymentStatus;
+  txSignature: string | null;
+  cluster: Cluster;
+  createdAtMillis: number;
+  expiresAtMillis: number;
+}
+
+export async function fetchHealth(overrideUrl?: string): Promise<string> {
+  try {
+    const res = await client(overrideUrl).get('/api/health');
+    if (res.data?.status === 'ok') {
+      return `Healthy · RPC ${res.data.rpcLatency ?? 0}ms · Slot ${res.data.slot ?? '-'}`;
+    }
+    return 'Backend degraded';
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Backend unreachable'));
+  }
+}
+
+export async function fetchLiveRates(
+  overrideUrl?: string,
+  forceRefresh = false
+): Promise<{ rates: RateSnapshot; prices: Record<string, TokenPriceData> }> {
+  try {
+    const res = await client(overrideUrl).get<RatesResponse>('/api/rates', {
+      params: forceRefresh ? { refresh: 'true' } : undefined,
+    });
+    const d = res.data;
+    return {
+      rates: {
+        ratesPerUsdc: d.ratesPerUsdc || {},
+        sourceLabel: d.sourceLabel || 'AnyPay Live',
+        isLiveFromCoinGecko: Boolean(d.isLiveFromCoinGecko),
+        updatedAtMillis: d.updatedAtMillis || Date.now(),
+      },
+      prices: d.prices || {},
+    };
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Failed to fetch live rates'));
+  }
+}
+
+export async function fetchWalletBalances(
+  address: string,
+  cluster: Cluster,
+  overrideUrl?: string
+): Promise<{
+  tokens: WalletToken[];
+  hasSeekerGenesisToken: boolean;
+  rates?: RateSnapshot;
+  prices?: Record<string, TokenPriceData>;
+}> {
+  try {
+    const res = await client(overrideUrl).get('/api/wallet/balances', {
+      params: { address, cluster },
+    });
+    const data = res.data;
+    return {
+      tokens: data.tokens ?? [],
+      hasSeekerGenesisToken: Boolean(data.hasSeekerGenesisToken),
+      rates: data.rates
+        ? {
+            ratesPerUsdc: data.rates.ratesPerUsdc || {},
+            sourceLabel: data.rates.sourceLabel || 'AnyPay Live',
+            isLiveFromCoinGecko: Boolean(data.rates.isLiveFromCoinGecko),
+            updatedAtMillis: data.rates.updatedAtMillis || Date.now(),
+          }
+        : undefined,
+      prices: data.rates?.prices,
+    };
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Failed to fetch wallet balances'));
+  }
+}
+
+export async function fetchWalletActivity(
+  address: string,
+  cluster: Cluster,
+  overrideUrl?: string,
+  limit = 15
+): Promise<OnChainSignatureSummary[]> {
+  try {
+    const res = await client(overrideUrl).get('/api/wallet/activity', {
+      params: { address, cluster, limit },
+    });
+    return res.data?.signatures ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function createPaymentOnBackend(
   params: {
     merchantAddress: string;
-    referenceKey: string;
-    usdcAmount: number;
+    merchantName: string;
     fiatAmount: number;
     fiatCurrencyCode: string;
-    note: string;
-    merchantName: string;
+    tipPercent?: number;
+    note?: string;
     webhookUrl?: string;
+    cluster: Cluster;
+  },
+  overrideUrl?: string
+): Promise<{ payment: BackendPaymentRecord; solanaPayUrl: string }> {
+  try {
+    const res = await client(overrideUrl).post('/api/payments', params);
+    return res.data;
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Failed to create payment'));
   }
-): Promise<{ id?: string; status?: string }> {
-  const res = await client(baseUrl).post('/api/payments', {
-    merchant: params.merchantAddress,
-    reference: params.referenceKey,
-    amount: params.usdcAmount,
-    fiatAmount: params.fiatAmount,
-    fiatCurrency: params.fiatCurrencyCode,
-    note: params.note,
-    merchantName: params.merchantName,
-    webhookUrl: params.webhookUrl || undefined,
-  });
-  return res.data ?? {};
 }
 
 export async function getPaymentStatus(
-  baseUrl: string,
-  paymentId: string
-): Promise<{ status: string; txSignature?: string }> {
-  const res = await client(baseUrl).get(`/api/payments/${paymentId}`);
-  return { status: res.data.status, txSignature: res.data.txSignature };
+  paymentId: string,
+  overrideUrl?: string
+): Promise<{ payment: BackendPaymentRecord }> {
+  try {
+    const res = await client(overrideUrl).get(`/api/payments/${paymentId}`);
+    return res.data;
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Failed to check payment status'));
+  }
+}
+
+export async function fetchSwapQuote(
+  params: {
+    inputMint: string;
+    outputMint: string;
+    amountBaseUnits: string;
+    swapMode?: 'ExactIn' | 'ExactOut';
+    slippageBps?: number;
+  },
+  overrideUrl?: string
+): Promise<JupiterQuoteResponse> {
+  try {
+    const res = await client(overrideUrl).post('/api/quote', params);
+    return res.data.quote;
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Failed to fetch swap quote'));
+  }
+}
+
+export async function buildTransferTxOnBackend(
+  params: {
+    cluster: Cluster;
+    sender: string;
+    recipient: string;
+    uiAmount: number;
+    splMint?: string;
+    decimals?: number;
+    reference?: string;
+    memo?: string;
+  },
+  overrideUrl?: string
+): Promise<{
+  transactionBase64: string;
+  isVersioned: boolean;
+  blockhash: string;
+  lastValidBlockHeight: number;
+}> {
+  try {
+    const res = await client(overrideUrl).post('/api/tx/build-transfer', params);
+    return res.data;
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Failed to build transfer transaction'));
+  }
+}
+
+export async function buildSwapTxOnBackend(
+  params: {
+    cluster: Cluster;
+    sender: string;
+    recipient: string;
+    outputMint: string;
+    quoteResponse: JupiterQuoteResponse;
+  },
+  overrideUrl?: string
+): Promise<{
+  transactionBase64: string;
+  isVersioned: boolean;
+  blockhash: string;
+  lastValidBlockHeight: number;
+}> {
+  try {
+    const res = await client(overrideUrl).post('/api/tx/build-swap', params);
+    return res.data;
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Failed to build swap transaction'));
+  }
+}
+
+export async function submitSignedTxOnBackend(
+  params: {
+    cluster: Cluster;
+    signedTransactionBase64: string;
+    blockhash?: string;
+    lastValidBlockHeight?: number;
+  },
+  overrideUrl?: string
+): Promise<{ signature: string }> {
+  try {
+    const res = await client(overrideUrl).post('/api/tx/submit', params);
+    return res.data;
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Failed to submit signed transaction'));
+  }
+}
+
+export async function confirmPaymentOnBackend(
+  paymentId: string,
+  txSignature: string,
+  overrideUrl?: string
+): Promise<{ payment: BackendPaymentRecord }> {
+  try {
+    const res = await client(overrideUrl).post('/api/confirm', { paymentId, txSignature });
+    return res.data;
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Failed to confirm payment'));
+  }
 }

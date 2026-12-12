@@ -9,4 +9,13 @@ config.resolver.unstable_conditionNames = [
   'import',
 ];
 
+// Never allow Metro to traverse or bundle the server-side backend directory
+const existingBlockList = config.resolver.blockList;
+const backendPattern = /[\/\\]backend[\/\\].*/;
+config.resolver.blockList = Array.isArray(existingBlockList)
+  ? [...existingBlockList, backendPattern]
+  : existingBlockList
+    ? [existingBlockList, backendPattern]
+    : [backendPattern];
+
 module.exports = config;

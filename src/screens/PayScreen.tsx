@@ -43,7 +43,11 @@ import {
   signAndSendSwapPayment,
 } from '../services/wallet';
 import { KNOWN_MINTS, NATIVE_SOL_MINT } from '../services/solana';
-import { getJupiterQuote, JupiterQuoteResponse } from '../services/jupiter';
+import {
+  confirmPaymentOnBackend,
+  fetchSwapQuote,
+  JupiterQuoteResponse,
+} from '../services/api';
 
 interface ParsedSolanaPay {
   recipient: string;
@@ -349,13 +353,16 @@ export function PayScreen() {
         const outBaseUnits = String(
           Math.round(numericAmount * Math.pow(10, outputDecimals))
         );
-        const quote = await getJupiterQuote({
-          inputMint: payWithMint,
-          outputMint: outputMint,
-          amountBaseUnits: outBaseUnits,
-          swapMode: 'ExactOut',
-          slippageBps: 75,
-        });
+        const quote = await fetchSwapQuote(
+          {
+            inputMint: payWithMint,
+            outputMint: outputMint,
+            amountBaseUnits: outBaseUnits,
+            swapMode: 'ExactOut',
+            slippageBps: 75,
+          },
+          settings.backendBaseUrl
+        );
         if (!cancelled) {
           setJupQuote(quote);
           setLoadingQuote(false);
@@ -373,7 +380,7 @@ export function PayScreen() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [isCrossTokenSwap, numericAmount, payWithMint, outputMint, outputDecimals]);
+  }, [isCrossTokenSwap, numericAmount, payWithMint, outputMint, outputDecimals, settings.backendBaseUrl]);
 
   const estimatedInputFromQuote = useMemo(() => {
     if (!jupQuote) return 0;
@@ -435,7 +442,7 @@ export function PayScreen() {
           outputMint,
           quoteResponse: jupQuote,
           authToken: walletSession.authToken || undefined,
-          customRpcUrl: settings.customRpcUrl,
+          backendBaseUrl: settings.backendBaseUrl,
         });
       } else {
         const splMint = payTokenInfo.isNative ? undefined : payTokenInfo.mintAddress;
@@ -448,12 +455,19 @@ export function PayScreen() {
           referenceBase58: referenceKey || undefined,
           memo: memoInput.trim() || undefined,
           authToken: walletSession.authToken || undefined,
-          customRpcUrl: settings.customRpcUrl,
+          backendBaseUrl: settings.backendBaseUrl,
         });
       }
 
       if (result.success) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        // Notify backend if this was an AnyPay charge memo (anypay:<id>)
+        if (memoInput.startsWith('anypay:')) {
+          const payId = memoInput.slice(7).trim();
+          if (payId) {
+            confirmPaymentOnBackend(payId, result.signature, settings.backendBaseUrl).catch(() => {});
+          }
+        }
         const paymentRecord: Payment = {
           id: `pay_${Date.now()}`,
           referenceKey: referenceKey || result.signature,

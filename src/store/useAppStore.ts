@@ -12,14 +12,12 @@ import {
 } from '../types';
 import { connectWallet, deauthorizeWallet } from '../services/wallet';
 import {
-  fetchTokenBalances,
-  fetchWalletSignatures,
+  fetchLiveRates,
+  fetchWalletActivity,
+  fetchWalletBalances,
   OnChainSignatureSummary,
-} from '../services/solana';
-import {
-  fetchLiveMarketSnapshot,
   TokenPriceData,
-} from '../services/coingecko';
+} from '../services/api';
 
 export const CALCULATOR_SYMBOLS = ['SOL', 'USDC', 'USDT', 'BONK', 'JUP', 'WIF'] as const;
 
@@ -115,15 +113,11 @@ export const useAppStore = create<AppState>()(
 
       updateSettings: (fn) => {
         const prevCluster = get().settings.cluster;
-        const prevRpc = get().settings.customRpcUrl;
+        const prevBackend = get().settings.backendBaseUrl;
         set((state) => ({ settings: fn(state.settings) }));
         const next = get().settings;
-        if (
-          get().walletSession.connected &&
-          (next.cluster !== prevCluster || next.customRpcUrl !== prevRpc)
-        ) {
-          get().refreshTokens();
-          get().refreshOnChainActivity();
+        if (next.cluster !== prevCluster || next.backendBaseUrl !== prevBackend) {
+          get().refreshAll();
         }
       },
 
@@ -144,21 +138,9 @@ export const useAppStore = create<AppState>()(
       refreshRates: async () => {
         set({ isRefreshingRates: true });
         try {
-          const symbols = Array.from(
-            new Set([
-              ...CALCULATOR_SYMBOLS,
-              ...get().customerTokens.map((t) => t.symbol),
-            ])
-          );
-          const snapshot = await fetchLiveMarketSnapshot(symbols);
-          const marketObj: Record<string, TokenPriceData> = { ...get().marketPrices };
-          for (const p of snapshot.prices) {
-            marketObj[p.symbol] = p;
-          }
-
-          // Re-enrich existing wallet tokens with fresh USD prices
+          const { rates, prices } = await fetchLiveRates(get().settings.backendBaseUrl);
           const updatedTokens = get().customerTokens.map((t) => {
-            const p = marketObj[t.symbol];
+            const p = prices[t.symbol];
             if (!p) return t;
             return {
               ...t,
@@ -169,21 +151,16 @@ export const useAppStore = create<AppState>()(
           });
 
           set({
-            rates: snapshot.rates,
-            marketPrices: marketObj,
+            rates,
+            marketPrices: prices,
             customerTokens: updatedTokens,
             isRefreshingRates: false,
             networkError: null,
           });
         } catch (err: any) {
-          const msg = String(err?.message ?? '');
-          const friendly =
-            msg.includes('Network request failed') || msg.includes('Failed to fetch')
-              ? 'No internet connection. Turn off Airplane Mode or connect Wi-Fi.'
-              : `Live rates unavailable (${msg || 'network error'})`;
           set({
             isRefreshingRates: false,
-            networkError: friendly,
+            networkError: err?.message || 'Unable to reach AnyPay backend.',
           });
         }
       },
@@ -194,60 +171,27 @@ export const useAppStore = create<AppState>()(
 
         set({ isLoadingTokens: true });
         try {
-          const rawTokens = await fetchTokenBalances(
+          const res = await fetchWalletBalances(
             walletSession.publicKeyBase58,
             settings.cluster,
-            settings.customRpcUrl
+            settings.backendBaseUrl
           );
 
-          const hasSeeker = rawTokens.some((t) => t.isSeekerGenesisToken);
-          let marketObj = { ...get().marketPrices };
-
-          try {
-            const symbols = Array.from(
-              new Set([...rawTokens.map((t) => t.symbol), ...CALCULATOR_SYMBOLS])
-            );
-            const snap = await fetchLiveMarketSnapshot(symbols);
-            for (const p of snap.prices) {
-              marketObj[p.symbol] = p;
-            }
-            set({ rates: snap.rates });
-          } catch {
-            // Keep existing cached live prices if CoinGecko hiccups
-          }
-
-          const enriched = rawTokens.map((token) => {
-            const price = marketObj[token.symbol];
-            if (price) {
-              return {
-                ...token,
-                usdPrice: price.usdPrice,
-                usdBalance: token.balance * price.usdPrice,
-                change24hPct: price.change24hPct,
-              };
-            }
-            return token;
-          });
-
           set((state) => ({
-            customerTokens: enriched,
-            marketPrices: marketObj,
+            customerTokens: res.tokens,
+            rates: res.rates ?? state.rates,
+            marketPrices: res.prices ?? state.marketPrices,
             isLoadingTokens: false,
             networkError: null,
             walletSession: {
               ...state.walletSession,
-              hasSeekerGenesisToken: hasSeeker,
+              hasSeekerGenesisToken: res.hasSeekerGenesisToken,
             },
           }));
         } catch (err: any) {
-          const msg = String(err?.message ?? '');
-          const friendly =
-            msg.includes('Network request failed') || msg.includes('Failed to fetch')
-              ? 'No internet connection. Turn off Airplane Mode or connect Wi-Fi.'
-              : `Solana RPC error: ${msg || 'unable to load balances'}`;
           set({
             isLoadingTokens: false,
-            networkError: friendly,
+            networkError: err?.message || 'Unable to fetch wallet balances.',
           });
         }
       },
@@ -255,10 +199,10 @@ export const useAppStore = create<AppState>()(
       refreshOnChainActivity: async () => {
         const { walletSession, settings } = get();
         if (!walletSession.connected || !walletSession.publicKeyBase58) return;
-        const sigs = await fetchWalletSignatures(
+        const sigs = await fetchWalletActivity(
           walletSession.publicKeyBase58,
           settings.cluster,
-          settings.customRpcUrl,
+          settings.backendBaseUrl,
           15
         );
         set({ onChainSignatures: sigs });
@@ -319,7 +263,7 @@ export const useAppStore = create<AppState>()(
         })),
     }),
     {
-      name: 'anypay-mobile-storage-v2',
+      name: 'anypay-mobile-storage-v3',
       storage: createJSONStorage(() => AsyncStorage),
       partialize: (state) => ({
         settings: state.settings,
