@@ -5,7 +5,6 @@ import { View, Text, StyleSheet, StatusBar } from 'react-native';
 import { NavigationContainer, DefaultTheme } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { LinearGradient } from 'expo-linear-gradient';
 import { useFonts } from 'expo-font';
 import {
   PlusJakartaSans_400Regular,
@@ -20,9 +19,10 @@ import {
 } from '@expo-google-fonts/jetbrains-mono';
 import * as SplashScreen from 'expo-splash-screen';
 
-import { Colors, Gradients } from './src/theme/colors';
+import { Colors } from './src/theme/colors';
 import { Fonts } from './src/theme/typography';
 import { useAppStore } from './src/store/useAppStore';
+import { AnyPayLogo } from './src/components/AnyPayLogo';
 import {
   ScanIcon,
   ChargeIcon,
@@ -67,14 +67,7 @@ function TopBar() {
   return (
     <View style={[styles.topBar, { paddingTop: insets.top + 8 }]}>
       <View style={styles.brandRow}>
-        <LinearGradient
-          colors={[...Gradients.accent]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={styles.brandMark}
-        >
-          <Text style={styles.brandLetter}>A</Text>
-        </LinearGradient>
+        <AnyPayLogo size={36} />
         <Text style={styles.brandName}>AnyPay</Text>
       </View>
 
@@ -197,18 +190,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-  },
-  brandMark: {
-    width: 36,
-    height: 36,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  brandLetter: {
-    fontFamily: Fonts.extraBold,
-    fontSize: 18,
-    color: '#FFFFFF',
   },
   brandName: {
     fontFamily: Fonts.bold,

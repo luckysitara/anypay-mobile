@@ -16,7 +16,7 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./src/assets/adaptive-icon.png",
-        "backgroundColor": "#F5F5FA"
+        "backgroundColor": "#121222"
       },
       "package": "com.anypay.mobile",
       "permissions": [

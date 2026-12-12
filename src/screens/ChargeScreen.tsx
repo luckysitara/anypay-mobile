@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useRef, useState, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
@@ -9,6 +9,9 @@ import {
   Share,
   Alert,
   ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+  Keyboard,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Clipboard from 'expo-clipboard';
@@ -20,7 +23,6 @@ import type { RootTabParamList } from '../../App';
 import { Colors, Gradients, Shadows } from '../theme/colors';
 import { Fonts } from '../theme/typography';
 import { CoinGeckoAttribution } from '../components/CoinGeckoAttribution';
-import { KeypadButton } from '../components/KeypadButton';
 import { ReceiptModal } from '../components/ReceiptModal';
 import { CheckIcon, CopyIcon, ShareIcon } from '../components/Icons';
 import {
@@ -37,6 +39,28 @@ import {
 import { generateReferenceKey, isValidSolanaAddress } from '../services/wallet';
 import { checkReferenceOnChain } from '../services/solana';
 import * as api from '../services/api';
+
+const PRESETS_BY_CURRENCY: Record<string, number[]> = {
+  USD: [5, 10, 25, 50, 100],
+  NGN: [1000, 2500, 5000, 10000, 25000],
+  GBP: [5, 10, 20, 50, 100],
+  EUR: [5, 10, 25, 50, 100],
+  PHP: [100, 250, 500, 1000, 2500],
+};
+
+const TIP_OPTIONS = [0, 10, 15, 20] as const;
+
+function sanitizeDecimalInput(raw: string): string {
+  const cleaned = raw.replace(/[^0-9.]/g, '');
+  if (!cleaned) return '';
+  const firstDot = cleaned.indexOf('.');
+  if (firstDot === -1) {
+    return cleaned.slice(0, 8);
+  }
+  const intPart = cleaned.slice(0, firstDot).slice(0, 8) || '0';
+  const decPart = cleaned.slice(firstDot + 1).replace(/\./g, '').slice(0, 2);
+  return `${intPart}.${decPart}`;
+}
 
 function buildSolanaPayUrl(params: {
   recipientAddress: string;
@@ -69,14 +93,14 @@ export function ChargeScreen() {
   const payments = useAppStore((s) => s.payments);
 
   const setSelectedCurrency = useAppStore((s) => s.setSelectedCurrency);
+  const setAmountInput = useAppStore((s) => s.setAmountInput);
   const setChargeNote = useAppStore((s) => s.setChargeNote);
-  const onKeypadDigit = useAppStore((s) => s.onKeypadDigit);
-  const onKeypadBackspace = useAppStore((s) => s.onKeypadBackspace);
-  const onKeypadClear = useAppStore((s) => s.onKeypadClear);
   const addPayment = useAppStore((s) => s.addPayment);
   const updatePayment = useAppStore((s) => s.updatePayment);
   const refreshTokens = useAppStore((s) => s.refreshTokens);
 
+  const inputRef = useRef<TextInput>(null);
+  const [tipPercent, setTipPercent] = useState<number>(0);
   const [activeChargeId, setActiveChargeId] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [receiptPayment, setReceiptPayment] = useState<Payment | null>(null);
@@ -86,10 +110,13 @@ export function ChargeScreen() {
     [activeChargeId, payments]
   );
 
-  const parsedAmount = getParsedFiatAmount(amountInput);
+  const subtotalFiat = getParsedFiatAmount(amountInput);
+  const tipFiat = subtotalFiat * (tipPercent / 100);
+  const totalFiat = subtotalFiat + tipFiat;
   const ratePerUsdc = getActiveRatePerUsdc(rates, selectedCurrency);
-  const usdcEquivalent = ratePerUsdc > 0 ? parsedAmount / ratePerUsdc : 0;
+  const totalUsdc = ratePerUsdc > 0 ? totalFiat / ratePerUsdc : 0;
 
+  const presets = PRESETS_BY_CURRENCY[selectedCurrency.code] ?? PRESETS_BY_CURRENCY.USD;
   const recipientAddress = settings.merchantWalletAddress.trim() || walletSession.publicKeyBase58;
   const usdcMint = USDC_MINT_BY_CLUSTER[settings.cluster];
 
@@ -158,12 +185,25 @@ export function ChargeScreen() {
     refreshTokens,
   ]);
 
+  const handleAmountTextChange = (text: string) => {
+    const sanitized = sanitizeDecimalInput(text);
+    setAmountInput(sanitized === '' ? '0' : sanitized);
+  };
+
+  const handleSelectPreset = (val: number) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    Keyboard.dismiss();
+    setAmountInput(String(val));
+  };
+
   const handleCharge = async () => {
+    Keyboard.dismiss();
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+
     if (!recipientAddress || !isValidSolanaAddress(recipientAddress)) {
       Alert.alert(
         'Merchant Wallet Required',
-        'Connect your wallet or enter a valid Merchant Wallet Address in Settings before creating a charge.',
+        'Connect your wallet or enter a valid Settlement Wallet Address in Settings before creating a charge.',
         [
           { text: 'Cancel', style: 'cancel' },
           { text: 'Open Settings', onPress: () => navigation.navigate('Settings') },
@@ -171,11 +211,15 @@ export function ChargeScreen() {
       );
       return;
     }
-    if (parsedAmount <= 0 || usdcEquivalent <= 0) return;
+    if (totalFiat <= 0 || totalUsdc <= 0) return;
 
     const paymentId = `ap_${Date.now()}`;
     const referenceKey = generateReferenceKey();
     const now = Date.now();
+    const noteWithTip =
+      tipPercent > 0
+        ? [chargeNote.trim(), `Includes ${tipPercent}% tip`].filter(Boolean).join(' · ')
+        : chargeNote.trim();
 
     const newPayment: Payment = {
       id: paymentId,
@@ -183,25 +227,24 @@ export function ChargeScreen() {
       direction: 'received',
       merchantName: settings.merchantName.trim() || 'Merchant',
       merchantAddress: recipientAddress,
-      fiatAmount: parsedAmount,
+      fiatAmount: Number(totalFiat.toFixed(2)),
       fiatCurrency: selectedCurrency,
       exchangeRatePerUsdc: ratePerUsdc,
       tokenSymbol: 'USDC',
       mintAddress: usdcMint,
-      tokenAmount: Number(usdcEquivalent.toFixed(6)),
-      totalUsdcAmount: Number(usdcEquivalent.toFixed(6)),
-      note: chargeNote.trim(),
+      tokenAmount: Number(totalUsdc.toFixed(6)),
+      totalUsdcAmount: Number(totalUsdc.toFixed(6)),
+      note: noteWithTip,
       status: 'pending',
       txSignature: null,
       cluster: settings.cluster,
       createdAtMillis: now,
-      expiresAtMillis: now + 15 * 60_000, // 15-minute checkout window
+      expiresAtMillis: now + 15 * 60_000,
     };
 
     addPayment(newPayment);
     setActiveChargeId(paymentId);
 
-    // Register with optional merchant backend if configured
     if (settings.backendBaseUrl.trim()) {
       api
         .registerPaymentOnBackend(settings.backendBaseUrl.trim(), {
@@ -215,7 +258,7 @@ export function ChargeScreen() {
           webhookUrl: settings.defaultWebhookUrl.trim() || undefined,
         })
         .catch(() => {
-          // On-chain Solana Pay polling continues even if optional backend is unreachable
+          // On-chain Solana Pay polling continues independently
         });
     }
   };
@@ -242,8 +285,9 @@ export function ChargeScreen() {
   const handleNewCharge = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setActiveChargeId(null);
-    onKeypadClear();
+    setAmountInput('0');
     setChargeNote('');
+    setTipPercent(0);
   };
 
   if (activeCharge && activeSolanaPayUrl) {
@@ -298,7 +342,7 @@ export function ChargeScreen() {
               </>
             ) : isPaid ? (
               <Text style={[styles.watcherText, { color: Colors.green }]}>
-                Settled on-chain · Verified via Solana Pay reference
+                Settled on-chain · Verified via Solana Pay
               </Text>
             ) : (
               <Text style={[styles.watcherText, { color: Colors.red }]}>
@@ -370,156 +414,232 @@ export function ChargeScreen() {
   }
 
   return (
-    <ScrollView
+    <KeyboardAvoidingView
       style={styles.root}
-      contentContainerStyle={styles.content}
-      showsVerticalScrollIndicator={false}
-      keyboardShouldPersistTaps="handled"
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      {/* Currency Selector */}
       <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.currencyStrip}
+        style={styles.root}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
       >
-        {FIAT_CURRENCIES.map((c) => {
-          const selected = c.code === selectedCurrency.code;
-          return (
-            <Pressable
-              key={c.code}
-              onPress={() => {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                setSelectedCurrency(c);
-              }}
-              style={({ pressed }) => [
-                styles.currencyChip,
-                selected && styles.currencyChipActive,
-                pressed && { opacity: 0.78 },
-              ]}
-            >
-              <Text style={[styles.currencyText, selected && styles.currencyTextActive]}>
-                {c.symbol} {c.code}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
+        {/* Currency Selector */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.currencyStrip}
+        >
+          {FIAT_CURRENCIES.map((c) => {
+            const selected = c.code === selectedCurrency.code;
+            return (
+              <Pressable
+                key={c.code}
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  setSelectedCurrency(c);
+                }}
+                style={({ pressed }) => [
+                  styles.currencyChip,
+                  selected && styles.currencyChipActive,
+                  pressed && { opacity: 0.78 },
+                ]}
+              >
+                <Text style={[styles.currencyText, selected && styles.currencyTextActive]}>
+                  {c.symbol} {c.code}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
 
-      {/* POS Display Card */}
-      <View style={styles.amountCard}>
-        <View style={styles.amountHeaderRow}>
-          <Text style={styles.toLabel} numberOfLines={1}>
-            {settings.merchantName.trim() || 'My Store'}
-          </Text>
-          {parsedAmount > 0 ? (
-            <Pressable
-              onPress={() => {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                onKeypadClear();
-              }}
-              style={({ pressed }) => [pressed && { opacity: 0.6 }]}
-            >
-              <Text style={styles.clearLink}>Clear</Text>
-            </Pressable>
-          ) : null}
-        </View>
+        {/* Native Decimal Amount Card */}
+        <Pressable
+          style={styles.amountCard}
+          onPress={() => inputRef.current?.focus()}
+        >
+          <View style={styles.amountHeaderRow}>
+            <Text style={styles.toLabel} numberOfLines={1}>
+              {settings.merchantName.trim() || 'My Store'}
+            </Text>
+            {subtotalFiat > 0 ? (
+              <Pressable
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  setAmountInput('0');
+                  setTipPercent(0);
+                }}
+                style={({ pressed }) => [pressed && { opacity: 0.6 }]}
+                hitSlop={8}
+              >
+                <Text style={styles.clearLink}>Clear</Text>
+              </Pressable>
+            ) : null}
+          </View>
 
-        <View style={styles.amountRow}>
-          <Text style={styles.symbol}>{selectedCurrency.symbol}</Text>
-          <Text
-            style={[styles.amountDisplay, amountInput === '0' && { color: Colors.textMuted }]}
-            numberOfLines={1}
-            adjustsFontSizeToFit
+          <View style={styles.amountRow}>
+            <Text style={styles.symbol}>{selectedCurrency.symbol}</Text>
+            <TextInput
+              ref={inputRef}
+              style={styles.amountInput}
+              value={amountInput === '0' ? '' : amountInput}
+              onChangeText={handleAmountTextChange}
+              placeholder="0.00"
+              placeholderTextColor={Colors.textMuted}
+              keyboardType="decimal-pad"
+              returnKeyType="done"
+              maxLength={11}
+              selectionColor={Colors.accent}
+            />
+          </View>
+
+          <View style={styles.usdcSubRow}>
+            <Text style={styles.usdcPillText}>≈ {totalUsdc.toFixed(2)} USDC</Text>
+            <Text style={styles.rateInline}>
+              1 USDC = {selectedCurrency.symbol}
+              {ratePerUsdc.toFixed(2)}
+            </Text>
+          </View>
+        </Pressable>
+
+        {/* Quick-Amount Presets */}
+        <View style={styles.sectionBlock}>
+          <Text style={styles.blockLabel}>Quick Amount</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.chipRow}
           >
-            {amountInput}
-          </Text>
+            {presets.map((preset) => {
+              const active = subtotalFiat === preset;
+              return (
+                <Pressable
+                  key={preset}
+                  onPress={() => handleSelectPreset(preset)}
+                  style={({ pressed }) => [
+                    styles.presetChip,
+                    active && styles.presetChipActive,
+                    pressed && { opacity: 0.78 },
+                  ]}
+                >
+                  <Text style={[styles.presetText, active && styles.presetTextActive]}>
+                    {selectedCurrency.symbol}
+                    {preset.toLocaleString()}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
         </View>
 
-        <View style={styles.usdcSubRow}>
-          <Text style={styles.usdcPillText}>
-            ≈ {usdcEquivalent.toFixed(2)} USDC
-          </Text>
-          <Text style={styles.rateInline}>
-            1 USDC = {selectedCurrency.symbol}
-            {ratePerUsdc.toFixed(2)}
-          </Text>
+        {/* Optional Tip Selector */}
+        <View style={styles.sectionBlock}>
+          <View style={styles.blockHeader}>
+            <Text style={styles.blockLabel}>Add Tip</Text>
+            {tipPercent > 0 && subtotalFiat > 0 ? (
+              <Text style={styles.tipPreview}>
+                +{formatFiatAmount(selectedCurrency, tipFiat)}
+              </Text>
+            ) : null}
+          </View>
+          <View style={styles.tipRow}>
+            {TIP_OPTIONS.map((pct) => {
+              const active = tipPercent === pct;
+              return (
+                <Pressable
+                  key={pct}
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    setTipPercent(pct);
+                  }}
+                  style={({ pressed }) => [
+                    styles.tipChip,
+                    active && styles.tipChipActive,
+                    pressed && { opacity: 0.78 },
+                  ]}
+                >
+                  <Text style={[styles.tipText, active && styles.tipTextActive]}>
+                    {pct === 0 ? 'No Tip' : `${pct}%`}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
-      </View>
 
-      {/* Optional Note */}
-      <TextInput
-        style={styles.noteInput}
-        value={chargeNote}
-        onChangeText={setChargeNote}
-        placeholder="Add item or order note (optional)"
-        placeholderTextColor={Colors.textMuted}
-        maxLength={64}
-        returnKeyType="done"
-      />
+        {/* Optional Note */}
+        <TextInput
+          style={styles.noteInput}
+          value={chargeNote}
+          onChangeText={setChargeNote}
+          placeholder="Add item or order note (optional)"
+          placeholderTextColor={Colors.textMuted}
+          maxLength={64}
+          returnKeyType="done"
+        />
 
-      {/* One-handed POS Numeric Keypad */}
-      <View style={styles.keypad}>
-        <View style={styles.keypadRow}>
-          <KeypadButton label="1" onPress={() => onKeypadDigit('1')} />
-          <KeypadButton label="2" onPress={() => onKeypadDigit('2')} />
-          <KeypadButton label="3" onPress={() => onKeypadDigit('3')} />
-        </View>
-        <View style={styles.keypadRow}>
-          <KeypadButton label="4" onPress={() => onKeypadDigit('4')} />
-          <KeypadButton label="5" onPress={() => onKeypadDigit('5')} />
-          <KeypadButton label="6" onPress={() => onKeypadDigit('6')} />
-        </View>
-        <View style={styles.keypadRow}>
-          <KeypadButton label="7" onPress={() => onKeypadDigit('7')} />
-          <KeypadButton label="8" onPress={() => onKeypadDigit('8')} />
-          <KeypadButton label="9" onPress={() => onKeypadDigit('9')} />
-        </View>
-        <View style={styles.keypadRow}>
-          <KeypadButton label="." onPress={() => onKeypadDigit('.')} />
-          <KeypadButton label="0" onPress={() => onKeypadDigit('0')} />
-          <KeypadButton
-            label="⌫"
-            isBackspace
-            onPress={onKeypadBackspace}
-            onLongPress={onKeypadClear}
+        {/* Live Total Breakdown (shown when tip is added) */}
+        {tipPercent > 0 && subtotalFiat > 0 ? (
+          <View style={styles.breakdownCard}>
+            <View style={styles.breakdownRow}>
+              <Text style={styles.breakdownLabel}>Subtotal</Text>
+              <Text style={styles.breakdownVal}>
+                {formatFiatAmount(selectedCurrency, subtotalFiat)}
+              </Text>
+            </View>
+            <View style={styles.breakdownRow}>
+              <Text style={styles.breakdownLabel}>Tip ({tipPercent}%)</Text>
+              <Text style={styles.breakdownVal}>
+                {formatFiatAmount(selectedCurrency, tipFiat)}
+              </Text>
+            </View>
+            <View style={styles.breakdownDivider} />
+            <View style={styles.breakdownRow}>
+              <Text style={styles.breakdownTotalLabel}>Total Charge</Text>
+              <Text style={styles.breakdownTotalVal}>
+                {formatFiatAmount(selectedCurrency, totalFiat)} · {totalUsdc.toFixed(2)} USDC
+              </Text>
+            </View>
+          </View>
+        ) : null}
+
+        {/* Charge CTA */}
+        <Pressable
+          disabled={totalFiat <= 0}
+          onPress={handleCharge}
+          style={({ pressed }) => [pressed && totalFiat > 0 && { opacity: 0.88 }]}
+        >
+          <LinearGradient
+            colors={
+              totalFiat > 0 ? [...Gradients.accent] : [Colors.bgCardLight, Colors.bgCardLight]
+            }
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={[styles.chargeBtn, totalFiat <= 0 && styles.chargeBtnOff]}
+          >
+            <Text style={[styles.chargeBtnText, totalFiat <= 0 && { color: Colors.textMuted }]}>
+              {totalFiat > 0
+                ? `Charge ${formatFiatAmount(selectedCurrency, totalFiat)}`
+                : 'Enter amount'}
+            </Text>
+          </LinearGradient>
+        </Pressable>
+
+        <View style={styles.footerRow}>
+          <CoinGeckoAttribution
+            sourceStatus={isRefreshingRates ? 'Updating...' : rates.sourceLabel}
           />
         </View>
-      </View>
 
-      {/* Charge CTA */}
-      <Pressable
-        disabled={parsedAmount <= 0}
-        onPress={handleCharge}
-        style={({ pressed }) => [pressed && parsedAmount > 0 && { opacity: 0.88 }]}
-      >
-        <LinearGradient
-          colors={parsedAmount > 0 ? [...Gradients.accent] : [Colors.bgCardLight, Colors.bgCardLight]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 0 }}
-          style={[styles.chargeBtn, parsedAmount <= 0 && styles.chargeBtnOff]}
-        >
-          <Text style={[styles.chargeBtnText, parsedAmount <= 0 && { color: Colors.textMuted }]}>
-            {parsedAmount > 0
-              ? `Charge ${formatFiatAmount(selectedCurrency, parsedAmount)}`
-              : 'Enter amount'}
-          </Text>
-        </LinearGradient>
-      </Pressable>
-
-      <View style={styles.footerRow}>
-        <CoinGeckoAttribution
-          sourceStatus={isRefreshingRates ? 'Updating...' : rates.sourceLabel}
-        />
-      </View>
-
-      <View style={{ height: 28 }} />
-    </ScrollView>
+        <View style={{ height: 32 }} />
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: Colors.bg },
-  content: { paddingHorizontal: 20, paddingTop: 10, gap: 14 },
+  content: { paddingHorizontal: 20, paddingTop: 12, gap: 16 },
   qrContent: { paddingHorizontal: 20, paddingTop: 16, gap: 16, alignItems: 'center' },
 
   currencyStrip: { gap: 8 },
@@ -537,12 +657,12 @@ const styles = StyleSheet.create({
 
   amountCard: {
     backgroundColor: Colors.bgCard,
-    borderRadius: 22,
+    borderRadius: 24,
     borderWidth: 1,
     borderColor: Colors.border,
     paddingHorizontal: 22,
-    paddingVertical: 18,
-    gap: 8,
+    paddingVertical: 22,
+    gap: 10,
     ...Shadows.soft,
   },
   amountHeaderRow: {
@@ -553,27 +673,61 @@ const styles = StyleSheet.create({
   toLabel: { fontFamily: Fonts.medium, fontSize: 13, color: Colors.textMuted, flex: 1 },
   clearLink: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.accent },
   amountRow: { flexDirection: 'row', alignItems: 'baseline' },
-  symbol: { fontFamily: Fonts.extraBold, fontSize: 34, color: Colors.textPrimary, marginRight: 4 },
-  amountDisplay: {
+  symbol: { fontFamily: Fonts.extraBold, fontSize: 38, color: Colors.textPrimary, marginRight: 4 },
+  amountInput: {
     flex: 1,
     fontFamily: Fonts.extraBold,
-    fontSize: 44,
+    fontSize: 48,
     color: Colors.textPrimary,
+    padding: 0,
+    includeFontPadding: false,
     letterSpacing: -1,
   },
   usdcSubRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingTop: 6,
+    paddingTop: 10,
     borderTopWidth: 1,
     borderTopColor: Colors.border,
   },
   usdcPillText: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.green },
   rateInline: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted },
 
+  sectionBlock: { gap: 8 },
+  blockHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  blockLabel: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.textSecondary },
+  tipPreview: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.green },
+  chipRow: { gap: 8 },
+  presetChip: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 14,
+    backgroundColor: Colors.bgCard,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  presetChipActive: { backgroundColor: Colors.accentBg, borderColor: Colors.accent },
+  presetText: { fontFamily: Fonts.semiBold, fontSize: 14, color: Colors.textPrimary },
+  presetTextActive: { color: Colors.accent },
+
+  tipRow: { flexDirection: 'row', gap: 8 },
+  tipChip: {
+    flex: 1,
+    height: 42,
+    borderRadius: 14,
+    backgroundColor: Colors.bgCard,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tipChipActive: { backgroundColor: Colors.textPrimary, borderColor: Colors.textPrimary },
+  tipText: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.textSecondary },
+  tipTextActive: { color: '#FFFFFF' },
+
   noteInput: {
-    height: 46,
+    height: 48,
     borderRadius: 14,
     backgroundColor: Colors.bgCard,
     borderWidth: 1,
@@ -584,17 +738,29 @@ const styles = StyleSheet.create({
     color: Colors.textPrimary,
   },
 
-  keypad: { gap: 8 },
-  keypadRow: { flexDirection: 'row', gap: 8 },
+  breakdownCard: {
+    backgroundColor: Colors.bgCard,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    padding: 14,
+    gap: 8,
+  },
+  breakdownRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  breakdownLabel: { fontFamily: Fonts.regular, fontSize: 13, color: Colors.textMuted },
+  breakdownVal: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.textPrimary },
+  breakdownDivider: { height: 1, backgroundColor: Colors.border },
+  breakdownTotalLabel: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.textPrimary },
+  breakdownTotalVal: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.green },
 
   chargeBtn: {
-    height: 54,
-    borderRadius: 16,
+    height: 56,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
   },
   chargeBtnOff: { borderWidth: 1, borderColor: Colors.border },
-  chargeBtnText: { fontFamily: Fonts.bold, fontSize: 16, color: '#FFFFFF' },
+  chargeBtnText: { fontFamily: Fonts.bold, fontSize: 17, color: '#FFFFFF' },
   footerRow: { paddingHorizontal: 2 },
 
   qrCard: {
@@ -630,7 +796,7 @@ const styles = StyleSheet.create({
   qrAmountRow: { alignItems: 'center', gap: 3 },
   qrFiat: { fontFamily: Fonts.extraBold, fontSize: 30, color: Colors.textPrimary },
   qrUsdc: { fontFamily: Fonts.bold, fontSize: 16, color: Colors.green },
-  qrNote: { fontFamily: Fonts.regular, fontSize: 14, color: Colors.textSecondary },
+  qrNote: { fontFamily: Fonts.regular, fontSize: 14, color: Colors.textSecondary, textAlign: 'center' },
   watcherRow: {
     flexDirection: 'row',
     alignItems: 'center',
