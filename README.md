@@ -1,94 +1,183 @@
-# AnyPay Mobile
+# AnyPay — Pay with Any Token, Merchants Receive USDC
 
-**AnyPay** is a Solana Mobile point-of-sale (POS) and payments app built with Expo / React Native and a co-located headless TypeScript API (`backend/`). Merchants charge in local fiat (`USD`, `NGN`, `GBP`, `EUR`, `PHP`) and settle in USDC on Solana, while customers scan Solana Pay QR codes and pay with SOL or SPL tokens (including atomic **Jupiter Swap-to-Pay**).
+A native Android app for Solana Seeker where merchants price in local fiat and customers pay with any SPL token. Settlement is instant USDC. Built for the **Long Tail: Seeker Mobile Apps with CoinGecko Data** hackathon track.
+
+<p align="center">
+  <img src="docs/screenshots/onboarding.png" width="200" />
+  <img src="docs/screenshots/home.png" width="200" />
+  <img src="docs/screenshots/charge.png" width="200" />
+  <img src="docs/screenshots/alerts.png" width="200" />
+</p>
+
+## Install
+
+Download the latest APK from [GitHub Releases](../../releases) and install on a Solana Seeker, Android device, or emulator with the Fake Wallet.
 
 ---
 
 ## Features
 
-- **Home Dashboard:** OPay-inspired Light Mode layout with emerald balance card, privacy hide/show toggle, Merchant POS today's sales summary, 4 quick actions (`Scan & Pay`, `Send`, `Receive`, `Charge`), tools grid, live portfolio assets, and live market rates.
-- **Native Solana Mobile Wallet Adapter (MWA 2.0):** Connects directly to Seed Vault (Solana Seeker), Phantom, Solflare, and Backpack with proper base64 public key decoding and session management.
-- **Scan & Pay + Swap-to-Pay:** Instant camera QR scanner + clipboard paste for Solana Pay URIs and plain Solana addresses, supporting direct SOL/SPL transfers and atomic cross-token **Jupiter Swap v1** payments.
-- **Send & Receive:** Full working Send modal (SOL + SPL tokens, MAX, address validation, on-chain memo) and Receive modal (QR code, copy, share).
-- **Merchant Charge POS:** Native decimal amount input, per-currency quick-amount presets, optional Tip % pills (`No Tip`, `10%`, `15%`, `20%`), live fiat→USDC conversion, Solana Pay QR generation with real `reference` keys, and live on-chain confirmation polling.
-- **Crypto ↔ Fiat Converter:** Live bidirectional calculator (`SOL`, `USDC`, `USDT`, `BONK`, `JUP`, `WIF` ↔ `USD`, `NGN`, `GBP`, `EUR`, `PHP`) with a multi-currency comparison table and one-tap handoff to Merchant Charge.
-- **Activity & Receipts:** Filterable payment history (`All`, `Charges`, `Sent`, `Pending`, `On-Chain`) with in-app receipts, copyable signatures, Share, and Solana Explorer links.
+- **Onboarding** — Welcome screen with feature overview and one-tap wallet connection via Mobile Wallet Adapter
+- **Home Dashboard** — Emerald balance card, 24h portfolio PnL (per-token breakdown), quick actions (Scan & Pay, Send, Receive, Charge), live token holdings with USD values, recent transaction strip
+- **Scan & Pay** — Camera QR scanner + clipboard paste for Solana Pay URIs. Direct SOL/SPL transfers and atomic Jupiter Swap-to-Pay (pay with BONK, receive as USDC)
+- **Send & Receive** — Send any token (SOL + SPL, MAX button, address validation, on-chain memo). Receive via QR code, copy, or share
+- **Merchant Charge (POS)** — Enter a fiat amount in NGN, USD, GBP, EUR, or PHP. Live conversion to USDC. Generates Solana Pay QR with reference key. Real-time on-chain confirmation polling
+- **Price Alerts** — Search any of CoinGecko's 51M+ tokens. Set price-above or price-below thresholds. Push notification when triggered, with one-tap swap from notification
+- **Crypto ↔ Fiat Converter** — Bidirectional calculator (SOL/USDC/USDT/BONK/JUP/WIF ↔ USD/NGN/GBP/EUR/PHP) with multi-currency comparison table
+- **Activity & Receipts** — Filterable payment history with in-app receipts, copyable signatures, share, and Solana Explorer links
+- **Home-Screen Portfolio Widget** — Native Android widget showing portfolio value, 24h PnL, and top 3 token holdings. Stays current with live CoinGecko data. Long-press home screen → Add widget → AnyPay Portfolio
+- **Gasless Transfers** — Users pay gas in USDC via Kora paymaster. No SOL balance required
+- **Settings** — Cluster toggle (mainnet/devnet), merchant name, wallet address, backend URL, RPC config
 
 ---
 
-## Architecture & Security
+## How CoinGecko API Is Used
 
-All third-party secrets stay strictly on the server inside `backend/.env` (gitignored). **Zero API keys or RPC keys are bundled into the mobile APK.**
+CoinGecko data is core to every screen. All calls go through our backend proxy — no API key in the APK.
 
-```text
+| Endpoint | Where it's used |
+|---|---|
+| `/simple/price` | Live token prices (SOL, USDC, USDT, BONK, JUP, WIF, SKR) in USD, NGN, GBP, EUR, PHP — powers the Home dashboard, Charge POS fiat→USDC conversion, Converter calculator, and price alert monitoring |
+| `/search` | Token search on the Alerts screen — users can find any of 51M+ tokens to set alerts on |
+| `/coins/{id}/ohlc` | OHLCV candle data for token charts (1d, 7d, 30d, 90d) |
+| `/simple/price` (batch) | 60-second alert engine polls prices for all active alerts across any CoinGecko-listed token |
+| Derived: Portfolio PnL | 24h unrealised PnL per token and total, calculated from `price_change_percentage_24h` via CoinGecko price data |
+
+**Attribution:** CoinGecko is credited on every screen where its data appears via a `CoinGeckoAttribution` component ("Powered by CoinGecko").
+
+---
+
+## How Solana Mobile Is Used
+
+| Feature | Integration |
+|---|---|
+| **Mobile Wallet Adapter (MWA)** | `@solana-mobile/mobile-wallet-adapter-protocol-web3js` — connects to Seed Vault (Seeker's built-in wallet), Phantom, Solflare. All transactions are signed via MWA `transact()` |
+| **Connect & Sign Flow** | Onboarding screen → "Connect Wallet" → MWA authorize → app loads balances and portfolio. Every send, pay, and swap routes through MWA for user signing |
+| **Solana Pay QR** | Merchant Charge generates `solana:` URIs with SPL transfer instructions and reference keys. Customer scans with any MWA-compatible wallet |
+| **Push Notifications** | `expo-notifications` — price alert triggers fire Android push notifications with one-tap deep link to swap screen |
+| **Camera** | `expo-camera` — QR code scanning for Solana Pay URIs on the Pay screen |
+| **Haptics** | `expo-haptics` — tactile feedback on wallet connection, button presses, and transaction confirmations |
+| **Home-Screen Widget** | `react-native-android-widget` — native Android widget showing portfolio value, 24h PnL, and top holdings directly on the home screen |
+
+**Wallet flow:** Install APK → Onboarding → "Connect Wallet" (MWA) → Seed Vault / Phantom authorizes → Home dashboard with live balances → Send, Pay, Charge, or set Alerts → all transactions signed via MWA.
+
+---
+
+## Architecture
+
+```
 anypay-mobile/
-├── App.tsx, src/          # React Native / Expo app (calls EXPO_PUBLIC_API_BASE_URL only)
-├── .env.example           # Public backend URL config template
-└── backend/               # Headless Express + TypeScript JSON API (no web UI)
-    ├── .env.example       # Server-only secrets template
-    └── src/
-        ├── index.ts       # REST API endpoints
-        └── lib/           # CoinGecko Pro, Jupiter Swap v1, Helius Solana RPC, payments, webhooks
+├── App.tsx                    # Root: onboarding gate, bottom tab navigator, top bar
+├── src/
+│   ├── screens/               # Home, Pay, Charge, Alerts, Convert, Activity, Settings, Onboarding
+│   ├── services/              # API client, wallet (MWA), notifications, Solana helpers
+│   ├── store/useAppStore.ts   # Zustand + AsyncStorage persistence
+│   ├── components/            # Icons, TokenBadge, CoinGeckoAttribution, ReceiptModal, AnyPayLogo
+│   ├── theme/                 # Colors (emerald), typography (Plus Jakarta Sans, JetBrains Mono)
+│   └── types/                 # TypeScript types
+└── backend/                   # Headless Express + TypeScript API (never bundled in APK)
+    ├── src/index.ts           # REST endpoints
+    └── src/lib/               # CoinGecko, Jupiter, Solana RPC, Kora, alerts, PnL, payments
 ```
 
-Metro (`metro.config.js`), TypeScript (`tsconfig.json`), and `.gitignore` exclude `backend/` so server code and `backend/.env` are never bundled into the Android APK or committed to git.
+**Security:** All API keys (CoinGecko, Jupiter, RPC) stay in `backend/.env` (gitignored). The mobile app only knows the backend URL. Zero secrets in the APK.
 
 ---
 
-## Backend API Endpoints (`backend/`)
+## Backend API Endpoints
 
 | Method | Endpoint | Purpose |
-| --- | --- | --- |
-| `GET` | `/api/health` | Backend + Solana RPC health, live slot, and RPC latency |
-| `GET` | `/api/rates` | Live CoinGecko Pro USDC→fiat rates & token prices (30s cache) |
-| `GET` | `/api/wallet/balances` | Native SOL + SPL + Token-2022 balances enriched with live USD values |
-| `GET` | `/api/wallet/activity` | Recent confirmed on-chain signatures for a wallet |
-| `POST` | `/api/payments` | Create a persisted merchant POS charge & Solana Pay QR URL |
-| `GET` | `/api/payments?merchant=` | List charges for a merchant address |
-| `GET` | `/api/payments/:id` | Check live on-chain payment confirmation & auto-expire |
-| `POST` | `/api/quote` | Live Jupiter Swap v1 quote (`ExactOut` / `ExactIn`) |
-| `POST` | `/api/tx/build-transfer` | Build unsigned SOL/SPL transfer transaction (ATA check/create, reference, memo) |
-| `POST` | `/api/tx/build-swap` | Build unsigned Jupiter Swap-to-Pay `VersionedTransaction` |
-| `POST` | `/api/tx/submit` | Broadcast & confirm MWA-signed transactions via server RPC |
-| `POST` | `/api/confirm` | Verify settled transaction on-chain and fire optional merchant webhook |
+|---|---|---|
+| `GET` | `/api/health` | Backend + RPC health, latency, alert counts |
+| `GET` | `/api/rates` | Live CoinGecko USDC→fiat rates & token prices (30s cache) |
+| `GET` | `/api/wallet/balances` | SOL + SPL + Token-2022 balances with USD values |
+| `GET` | `/api/wallet/activity` | Recent on-chain signatures |
+| `GET` | `/api/wallet/pnl` | Portfolio PnL with 24h per-token breakdown |
+| `POST` | `/api/payments` | Create merchant charge & Solana Pay QR |
+| `GET` | `/api/payments` | List merchant charges |
+| `GET` | `/api/payments/:id` | Check payment confirmation |
+| `POST` | `/api/quote` | Jupiter Swap v1 quote |
+| `POST` | `/api/tx/build-transfer` | Build unsigned transfer tx |
+| `POST` | `/api/tx/build-swap` | Build unsigned Jupiter swap tx |
+| `POST` | `/api/tx/submit` | Broadcast signed tx |
+| `POST` | `/api/confirm` | Verify on-chain + webhook |
+| `GET` | `/api/kora/status` | Kora paymaster availability |
+| `POST` | `/api/kora/estimate` | Estimate token gas fee |
+| `POST` | `/api/kora/send` | Submit to Kora for gasless broadcast |
+| `GET` | `/api/tokens/search` | Search CoinGecko (51M+ tokens) |
+| `GET` | `/api/tokens/ohlcv` | OHLCV candle data |
+| `POST` | `/api/alerts` | Create price alert |
+| `GET` | `/api/alerts` | List alerts by wallet |
+| `DELETE` | `/api/alerts/:id` | Delete alert |
+| `POST` | `/api/alerts/:id/dismiss` | Dismiss triggered alert |
 
 ---
 
-## Setup & Running Locally
+## Setup
 
-### 1. Start the Headless Backend
+### 1. Backend
 ```bash
 cd backend
 cp .env.example .env
-# Fill in COINGECKO_API_KEY, JUPITER_API_KEY, and SOLANA_MAINNET_RPC_URL in backend/.env
+# Fill in: COINGECKO_API_KEY, JUPITER_API_KEY, SOLANA_MAINNET_RPC_URL
 npm install
-npm start
+npm start          # Listens on http://0.0.0.0:3088
 ```
-The API listens on `http://0.0.0.0:3088` by default.
 
-### 2. Configure & Run the Mobile App
+### 2. Mobile App
 ```bash
 cp .env.example .env
-# Set EXPO_PUBLIC_API_BASE_URL to your deployed HTTPS backend URL
-# (or keep http://127.0.0.1:3088 when testing over USB with adb reverse)
+# Set EXPO_PUBLIC_API_BASE_URL to your backend URL
 npm install
-npm start
+npx expo run:android --variant=release
 ```
 
-For USB testing on a physical Android / Solana Seeker device against your local backend:
+For USB testing with a local backend:
 ```bash
 adb reverse tcp:3088 tcp:3088
 ```
 
+### .env.example (backend)
+```
+PORT=3088
+COINGECKO_API_KEY=
+COINGECKO_IS_PRO=true
+JUPITER_API_KEY=
+SOLANA_MAINNET_RPC_URL=https://api.mainnet-beta.solana.com
+SOLANA_DEVNET_RPC_URL=https://api.devnet.solana.com
+WEBHOOK_SECRET=
+KORA_RPC_URL=
+```
+
+### .env.example (mobile)
+```
+EXPO_PUBLIC_API_BASE_URL=http://127.0.0.1:3088
+```
+
 ---
 
-## TODO / Roadmap
+## Tech Stack
 
-- [ ] **Optional Hosted Web Checkout Page (`https://anypay.app/pay/<id>`)** *(Pending approval before implementation)*
-  - **Why:** Currently, merchant charges generate a `solana:...` URI that works natively when scanned by Solana mobile wallets (AnyPay, Phantom, Solflare, Backpack), but messaging apps (WhatsApp, SMS, Telegram, email) do not treat `solana:...` as a clickable link and desktop browsers cannot open it.
-  - **What it would add:** A standalone lightweight webpage at `https://anypay.app/pay/<paymentId>` sitting separately on top of the existing `backend/` JSON API without modifying any mobile endpoints:
-    1. **Clickable Share Links:** Merchants can share `https://anypay.app/pay/<id>` in WhatsApp, SMS, email, or social DMs with rich payment details.
-    2. **Desktop Browser & Exchange Support:** Desktop visitors can connect browser extensions (Phantom, Solflare, Backpack) to pay with any token via `/api/quote` + `/api/tx/build-swap` + `/api/confirm`. Mobile visitors without a Solana wallet installed see the merchant name, fiat + USDC amount, QR code, an **"Open in Solana Wallet"** deep link, and a manual copy-address/amount fallback for paying from exchanges.
-    3. **Live Receipt View:** Polls `GET /api/payments/:id` and transitions automatically to a verified **Paid** receipt with a Solana Explorer link once settled.
-- [ ] **Database Persistence for Deployed Backend:** Migrate `backend/src/lib/payments.ts` from JSON file storage to Postgres/Redis for multi-instance production hosting.
-- [ ] **Optional Gasless Fee Sponsoring:** Enable server-side partial signing with a dedicated `FEE_PAYER_SECRET_KEY` and daily SOL cap so customers can pay with 0 SOL balance.
+- **React Native** 0.76.6 + **Expo** SDK 52
+- **Mobile Wallet Adapter** (`@solana-mobile/mobile-wallet-adapter-protocol-web3js`)
+- **@solana/web3.js** + **@solana/spl-token** 0.4.15
+- **Jupiter Swap API v1** — atomic swap-to-pay
+- **Kora Paymaster** — gasless transactions (users pay gas in USDC)
+- **CoinGecko API** (Analyst plan) — prices, search, OHLCV, PnL
+- **Zustand** + AsyncStorage — state management with persistence
+- **expo-notifications** — push notifications for price alerts
+- **expo-camera** — QR scanning
+- **Express.js** — headless backend API
+- **Plus Jakarta Sans** / **JetBrains Mono** — typography
+
+---
+
+## Built During the Hackathon
+
+This project was built from scratch during the Long Tail hackathon (Dec 1–15, 2026). All code, features, and design are new.
+
+---
+
+## License
+
+MIT

@@ -30,6 +30,31 @@
         {
           "cameraPermission": "AnyPay needs camera access to scan merchant QR codes."
         }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./src/assets/icon.png",
+          "color": "#09BE74"
+        }
+      ],
+      [
+        "react-native-android-widget",
+        {
+          "widgets": [
+            {
+              "name": "PortfolioWidget",
+              "label": "AnyPay Portfolio",
+              "description": "See your Solana wallet holdings, PnL and token prices",
+              "minWidth": "250dp",
+              "minHeight": "120dp",
+              "targetCellWidth": 4,
+              "targetCellHeight": 2,
+              "resizeMode": "horizontal|vertical",
+              "updatePeriodMillis": 1800000
+            }
+          ]
+        }
       ]
     ],
     "extra": {

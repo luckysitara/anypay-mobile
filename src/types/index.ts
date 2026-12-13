@@ -86,6 +86,52 @@ export interface RateSnapshot {
   updatedAtMillis: number;
 }
 
+export type AlertType = 'price_above' | 'price_below' | 'liquidity_above' | 'liquidity_below';
+export type AlertStatus = 'active' | 'triggered' | 'dismissed';
+
+export interface PriceAlert {
+  id: string;
+  walletAddress: string;
+  tokenCoinGeckoId: string;
+  tokenSymbol: string;
+  alertType: AlertType;
+  threshold: number;
+  currentValue: number | null;
+  status: AlertStatus;
+  createdAtMillis: number;
+  triggeredAtMillis: number | null;
+}
+
+export interface TokenPnlEntry {
+  symbol: string;
+  name: string;
+  mintAddress: string;
+  logoUri: string;
+  balance: number;
+  usdPrice: number;
+  usdBalance: number;
+  change24hPct: number;
+  pnl24hUsd: number;
+}
+
+export interface PortfolioPnl {
+  address: string;
+  cluster: Cluster;
+  totalPortfolioUsd: number;
+  unrealisedPnl24hUsd: number;
+  unrealisedPnl24hPct: number;
+  tokens: TokenPnlEntry[];
+  updatedAtMillis: number;
+}
+
+export interface TokenSearchResult {
+  id: string;
+  symbol: string;
+  name: string;
+  thumb: string;
+  market_cap_rank: number | null;
+}
+
 export function formatFiatAmount(currency: FiatCurrency, amount: number): string {
   const formatted =
     amount >= 1000

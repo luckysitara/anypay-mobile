@@ -26,6 +26,21 @@ import {
 } from './lib/payments.js';
 import { sendMerchantWebhook } from './lib/webhooks.js';
 import { checkRateLimit } from './lib/rateLimit.js';
+import {
+  estimateTransactionFee,
+  signAndSendTransaction as koraSignAndSend,
+  getKoraStatus,
+  KORA_FEE_TOKENS,
+} from './lib/kora.js';
+import {
+  createAlert,
+  getAlertsByWallet,
+  deleteAlert,
+  dismissAlert,
+  checkAlerts,
+  getAlertCounts,
+} from './lib/alerts.js';
+import { getPortfolioPnl, fetchOhlcv, searchTokens } from './lib/pnl.js';
 
 const app = express();
 const PORT = Number(process.env.PORT || 3088);
@@ -59,6 +74,8 @@ app.get('/api/health', async (_req, res) => {
       rpcLatency: Date.now() - t0,
       slot,
       payments: counts,
+      alerts: getAlertCounts(),
+      koraFeeTokens: Object.keys(KORA_FEE_TOKENS),
       timestamp: Date.now(),
     });
   } catch (err: any) {
@@ -454,6 +471,227 @@ app.post('/api/confirm', async (req, res) => {
     res.status(500).json({ error: err?.message || 'Failed to confirm payment' });
   }
 });
+
+// 11. Kora paymaster status — check if gasless is available
+app.get('/api/kora/status', async (_req, res) => {
+  try {
+    const status = await getKoraStatus();
+    res.json(status);
+  } catch (err: any) {
+    res.json({ available: false, error: err?.message });
+  }
+});
+
+// 12. Estimate gas fee in user's token via Kora paymaster
+app.post('/api/kora/estimate', async (req, res) => {
+  try {
+    const { transaction, feeToken } = req.body ?? {};
+    if (!transaction) {
+      res.status(400).json({ error: 'transaction (base64) is required' });
+      return;
+    }
+
+    const feeMint = feeToken || KORA_FEE_TOKENS.USDC;
+    const estimate = await estimateTransactionFee(transaction, feeMint);
+    res.json(estimate);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed to estimate Kora fee' });
+  }
+});
+
+// 13. Submit user-signed transaction to Kora for co-signing and broadcasting
+// Kora pays SOL gas, user has already paid the token fee in-transaction
+app.post('/api/kora/send', async (req, res) => {
+  try {
+    const { signedTransaction } = req.body ?? {};
+    if (!signedTransaction) {
+      res.status(400).json({ error: 'signedTransaction (base64) is required' });
+      return;
+    }
+
+    const result = await koraSignAndSend(signedTransaction);
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Kora transaction failed' });
+  }
+});
+
+// 14. Portfolio PnL — wallet holdings with 24h unrealized PnL breakdown
+app.get('/api/wallet/pnl', async (req, res) => {
+  const address = String(req.query.address || '').trim();
+  const cluster = parseCluster(String(req.query.cluster || 'mainnet-beta'));
+
+  if (!isValidAddress(address)) {
+    res.status(400).json({ error: 'Invalid Solana wallet address' });
+    return;
+  }
+  if (!checkRateLimit(`pnl:${address}`, 20, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
+
+  try {
+    const pnl = await getPortfolioPnl(address, cluster);
+    res.json(pnl);
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || 'Failed to compute portfolio PnL' });
+  }
+});
+
+// 15. OHLCV chart data for a token
+app.get('/api/tokens/ohlcv', async (req, res) => {
+  const coinGeckoId = String(req.query.id || '').trim();
+  const days = Number(req.query.days || 7);
+
+  if (!coinGeckoId) {
+    res.status(400).json({ error: 'CoinGecko token id is required' });
+    return;
+  }
+  if (!checkRateLimit(`ohlcv:${coinGeckoId}`, 20, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
+
+  try {
+    const data = await fetchOhlcv(coinGeckoId, days);
+    res.json({ id: coinGeckoId, days, candles: data });
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || 'Failed to fetch OHLCV data' });
+  }
+});
+
+// 16. Search tokens on CoinGecko (51M+ tokens)
+app.get('/api/tokens/search', async (req, res) => {
+  const query = String(req.query.q || '').trim();
+
+  if (!query || query.length < 1) {
+    res.status(400).json({ error: 'Search query (q) is required' });
+    return;
+  }
+  if (!checkRateLimit(`search:${clientIp(req)}`, 20, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
+
+  try {
+    const results = await searchTokens(query);
+    res.json({ query, results });
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || 'CoinGecko search failed' });
+  }
+});
+
+// 17. Price alerts CRUD
+app.post('/api/alerts', async (req, res) => {
+  try {
+    const {
+      walletAddress,
+      tokenCoinGeckoId,
+      tokenSymbol,
+      alertType,
+      threshold,
+      expoPushToken,
+    } = req.body ?? {};
+
+    if (!walletAddress || !tokenCoinGeckoId || !alertType || threshold === undefined) {
+      res.status(400).json({
+        error: 'walletAddress, tokenCoinGeckoId, alertType, and threshold are required',
+      });
+      return;
+    }
+
+    const alert = createAlert({
+      walletAddress,
+      tokenCoinGeckoId,
+      tokenSymbol: tokenSymbol || tokenCoinGeckoId,
+      alertType,
+      threshold: Number(threshold),
+      expoPushToken: expoPushToken || '',
+    });
+
+    res.status(201).json({ alert });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to create alert' });
+  }
+});
+
+app.get('/api/alerts', (req, res) => {
+  const wallet = String(req.query.wallet || '').trim();
+  if (!wallet) {
+    res.status(400).json({ error: 'wallet query parameter required' });
+    return;
+  }
+  const alerts = getAlertsByWallet(wallet);
+  res.json({ alerts });
+});
+
+app.delete('/api/alerts/:id', (req, res) => {
+  const deleted = deleteAlert(req.params.id);
+  if (!deleted) {
+    res.status(404).json({ error: 'Alert not found' });
+    return;
+  }
+  res.json({ deleted: true });
+});
+
+app.post('/api/alerts/:id/dismiss', (req, res) => {
+  const alert = dismissAlert(req.params.id);
+  if (!alert) {
+    res.status(404).json({ error: 'Alert not found' });
+    return;
+  }
+  res.json({ alert });
+});
+
+// Send push notification via Expo's push service (works even when app is closed)
+async function sendExpoPush(expoPushToken: string, title: string, body: string, data: Record<string, unknown>) {
+  try {
+    const res = await fetch('https://exp.host/--/api/v2/push/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        to: expoPushToken,
+        title,
+        body,
+        sound: 'default',
+        priority: 'high',
+        data,
+      }),
+    });
+    if (!res.ok) {
+      console.error(`[push] Expo push failed: HTTP ${res.status}`);
+    }
+  } catch (err: any) {
+    console.error(`[push] Expo push error: ${err?.message}`);
+  }
+}
+
+// Background alert checker — polls CoinGecko every 60s, sends push notifications
+const ALERT_CHECK_INTERVAL_MS = 60_000;
+setInterval(async () => {
+  try {
+    const triggered = await checkAlerts();
+    for (const alert of triggered) {
+      const direction = alert.alertType.includes('above') ? 'above' : 'below';
+      const title = `${alert.tokenSymbol} Price Alert`;
+      const body = `${alert.tokenSymbol} is ${direction} $${alert.threshold.toLocaleString()} — now $${(alert.currentValue ?? 0).toLocaleString()}`;
+
+      if (alert.expoPushToken) {
+        await sendExpoPush(alert.expoPushToken, title, body, {
+          tokenSymbol: alert.tokenSymbol,
+          alertType: alert.alertType,
+          threshold: alert.threshold,
+          currentPrice: alert.currentValue,
+          action: 'swap',
+        });
+      }
+
+      console.log(`[alerts] triggered: ${alert.tokenSymbol} ${alert.alertType} ${alert.threshold}`);
+    }
+  } catch (err: any) {
+    console.error('[alerts] check failed:', err?.message);
+  }
+}, ALERT_CHECK_INTERVAL_MS);
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`AnyPay mobile backend running on http://0.0.0.0:${PORT}`);

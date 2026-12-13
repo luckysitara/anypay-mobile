@@ -27,7 +27,7 @@ const CACHE_TTL_MS = 30_000;
 let cachedRates: LiveRatesPayload | null = null;
 let cachedAt = 0;
 
-function getConfig() {
+export function getConfig() {
   const apiKey = (process.env.COINGECKO_API_KEY || '').trim();
   const isPro = process.env.COINGECKO_IS_PRO === 'true';
   const baseUrl =

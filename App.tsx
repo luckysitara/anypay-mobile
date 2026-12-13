@@ -35,13 +35,17 @@ import {
   CalculatorIcon,
   ActivityIcon,
   SettingsIcon,
+  BellIcon,
 } from './src/components/Icons';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { PayScreen } from './src/screens/PayScreen';
 import { ChargeScreen } from './src/screens/ChargeScreen';
 import { ConvertScreen } from './src/screens/ConvertScreen';
 import { ActivityScreen } from './src/screens/ActivityScreen';
+import { AlertsScreen } from './src/screens/AlertsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { OnboardingScreen } from './src/screens/OnboardingScreen';
+import { registerForPushNotifications } from './src/services/notifications';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -49,6 +53,7 @@ export type RootTabParamList = {
   Home: undefined;
   Pay: { autoScan?: boolean; scanNonce?: number } | undefined;
   Charge: undefined;
+  Alerts: undefined;
   Convert: undefined;
   Activity: undefined;
 };
@@ -139,6 +144,8 @@ function renderTabIcon(routeName: keyof RootTabParamList, color: string) {
       return <ScanIcon size={21} color={color} />;
     case 'Charge':
       return <ChargeIcon size={21} color={color} />;
+    case 'Alerts':
+      return <BellIcon size={21} color={color} />;
     case 'Convert':
       return <CalculatorIcon size={21} color={color} />;
     case 'Activity':
@@ -151,6 +158,18 @@ function AppContent() {
   const bottomPadding = Math.max(insets.bottom, 10);
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
+  const setExpoPushToken = useAppStore((s) => s.setExpoPushToken);
+  const hasOnboarded = useAppStore((s) => s.hasOnboarded);
+
+  useEffect(() => {
+    registerForPushNotifications().then((token) => {
+      if (token) setExpoPushToken(token);
+    });
+  }, [setExpoPushToken]);
+
+  if (!hasOnboarded) {
+    return <OnboardingScreen />;
+  }
 
   return (
     <View style={styles.root}>
@@ -177,6 +196,7 @@ function AppContent() {
           <Tab.Screen name="Home" component={HomeScreen} />
           <Tab.Screen name="Pay" component={PayScreen} />
           <Tab.Screen name="Charge" component={ChargeScreen} />
+          <Tab.Screen name="Alerts" component={AlertsScreen} />
           <Tab.Screen name="Convert" component={ConvertScreen} />
           <Tab.Screen name="Activity" component={ActivityScreen} />
         </Tab.Navigator>

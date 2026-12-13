@@ -31,6 +31,7 @@ import {
   ActivityIcon,
   ArrowDownLeftIcon,
   ArrowUpRightIcon,
+  BellIcon,
   CalculatorIcon,
   ChargeIcon,
   CheckIcon,
@@ -41,12 +42,16 @@ import {
   EyeIcon,
   EyeOffIcon,
   GlobeIcon,
+  PieChartIcon,
   ScanIcon,
   SendIcon,
   SettingsIcon,
   ShareIcon,
   ShieldCheckIcon,
   StoreIcon,
+  TrashIcon,
+  TrendingUpIcon,
+  TrendingDownIcon,
 } from '../components/Icons';
 import {
   useAppStore,
@@ -61,12 +66,14 @@ import { KNOWN_MINTS, NATIVE_SOL_MINT } from '../services/solana';
 import {
   FIAT_CURRENCIES,
   Payment,
+  PriceAlert,
   USDC_MINT_BY_CLUSTER,
   WalletToken,
   formatFiatAmount,
   formatTokenQty,
   getExplorerAddressUrl,
 } from '../types';
+import { AlertsScreen } from './AlertsScreen';
 
 export function HomeScreen() {
   const navigation = useNavigation<BottomTabNavigationProp<RootTabParamList>>();
@@ -82,6 +89,12 @@ export function HomeScreen() {
   const isConnecting = useAppStore((s) => s.isConnectingWallet);
   const isLoadingTokens = useAppStore((s) => s.isLoadingTokens);
   const walletError = useAppStore((s) => s.walletError);
+
+  const portfolioPnl = useAppStore((s) => s.portfolioPnl);
+  const isLoadingPnl = useAppStore((s) => s.isLoadingPnl);
+  const alerts = useAppStore((s) => s.alerts);
+  const removeAlert = useAppStore((s) => s.removeAlert);
+  const dismissTriggeredAlert = useAppStore((s) => s.dismissTriggeredAlert);
 
   const clearWalletError = useAppStore((s) => s.clearWalletError);
   const connectRealWallet = useAppStore((s) => s.connectRealWallet);
@@ -107,6 +120,9 @@ export function HomeScreen() {
 
   // Receipt modal state
   const [receiptPayment, setReceiptPayment] = useState<Payment | null>(null);
+
+  // Alerts modal state
+  const [alertsOpen, setAlertsOpen] = useState(false);
 
   useEffect(() => {
     if (walletSession.connected) {
@@ -506,6 +522,82 @@ export function HomeScreen() {
           </Pressable>
         </View>
 
+        {/* Portfolio PnL Card */}
+        {walletSession.connected && portfolioPnl ? (
+          <View style={styles.pnlCard}>
+            <View style={styles.pnlHeader}>
+              <View style={styles.pnlTitleRow}>
+                <PieChartIcon size={16} color={Colors.emeraldDark} />
+                <Text style={styles.pnlTitle}>24h Portfolio PnL</Text>
+              </View>
+              {isLoadingPnl ? (
+                <ActivityIndicator size="small" color={Colors.emerald} />
+              ) : null}
+            </View>
+            <View style={styles.pnlBody}>
+              <View style={styles.pnlMainStat}>
+                <Text style={styles.pnlTotal}>
+                  {hideBalances
+                    ? '••••'
+                    : `$${portfolioPnl.totalPortfolioUsd.toLocaleString('en-US', {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}`}
+                </Text>
+                <View
+                  style={[
+                    styles.pnlDeltaPill,
+                    {
+                      backgroundColor:
+                        portfolioPnl.unrealisedPnl24hUsd >= 0
+                          ? Colors.emeraldBg
+                          : 'rgba(224,62,69,0.10)',
+                    },
+                  ]}
+                >
+                  {portfolioPnl.unrealisedPnl24hUsd >= 0 ? (
+                    <TrendingUpIcon size={13} color={Colors.green} />
+                  ) : (
+                    <TrendingDownIcon size={13} color={Colors.red} />
+                  )}
+                  <Text
+                    style={[
+                      styles.pnlDeltaText,
+                      {
+                        color:
+                          portfolioPnl.unrealisedPnl24hUsd >= 0 ? Colors.green : Colors.red,
+                      },
+                    ]}
+                  >
+                    {hideBalances
+                      ? '••••'
+                      : `${portfolioPnl.unrealisedPnl24hUsd >= 0 ? '+' : ''}$${Math.abs(
+                          portfolioPnl.unrealisedPnl24hUsd
+                        ).toFixed(2)} (${portfolioPnl.unrealisedPnl24hPct >= 0 ? '+' : ''}${portfolioPnl.unrealisedPnl24hPct.toFixed(1)}%)`}
+                  </Text>
+                </View>
+              </View>
+              {portfolioPnl.tokens.slice(0, 3).map((t) => {
+                const up = t.pnl24hUsd >= 0;
+                return (
+                  <View key={t.mintAddress} style={styles.pnlTokenRow}>
+                    <Text style={styles.pnlTokenSymbol}>{t.symbol}</Text>
+                    <Text style={styles.pnlTokenBal}>
+                      {hideBalances ? '••••' : `$${t.usdBalance.toFixed(2)}`}
+                    </Text>
+                    <Text
+                      style={[styles.pnlTokenDelta, { color: up ? Colors.green : Colors.red }]}
+                    >
+                      {up ? '+' : ''}
+                      {hideBalances ? '••' : `$${t.pnl24hUsd.toFixed(2)}`}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+
         {/* Merchant POS Sales Bar */}
         <Pressable
           onPress={() => {
@@ -834,6 +926,105 @@ export function HomeScreen() {
           </View>
         ) : null}
 
+        {/* Price Alerts Section */}
+        {walletSession.connected ? (
+          <View style={styles.section}>
+            <View style={styles.sectionHeader}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <BellIcon size={16} color={Colors.textPrimary} />
+                <Text style={styles.sectionTitle}>Price Alerts</Text>
+                {alerts.filter((a) => a.status === 'triggered').length > 0 ? (
+                  <View style={styles.alertBadge}>
+                    <Text style={styles.alertBadgeText}>
+                      {alerts.filter((a) => a.status === 'triggered').length}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+              <Pressable
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  setAlertsOpen(true);
+                }}
+                style={({ pressed }) => [pressed && { opacity: 0.6 }]}
+              >
+                <Text style={styles.inlineLink}>Manage</Text>
+              </Pressable>
+            </View>
+
+            {alerts.length > 0 ? (
+              <View style={styles.listCard}>
+                {alerts.slice(0, 5).map((a, idx) => {
+                  const isTriggered = a.status === 'triggered';
+                  const direction = a.alertType.includes('above') ? 'above' : 'below';
+                  return (
+                    <View
+                      key={a.id}
+                      style={[
+                        styles.alertRow,
+                        idx > 0 && styles.rowBorder,
+                        isTriggered && { backgroundColor: 'rgba(224,62,69,0.05)' },
+                      ]}
+                    >
+                      <View style={styles.alertInfo}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <Text style={styles.assetSymbol}>{a.tokenSymbol}</Text>
+                          {isTriggered ? (
+                            <View style={styles.triggeredPill}>
+                              <Text style={styles.triggeredPillText}>Triggered</Text>
+                            </View>
+                          ) : (
+                            <View style={styles.activePill}>
+                              <Text style={styles.activePillText}>Active</Text>
+                            </View>
+                          )}
+                        </View>
+                        <Text style={styles.assetBalance}>
+                          Price {direction} ${a.threshold.toLocaleString()}
+                          {a.currentValue !== null
+                            ? ` · Now $${a.currentValue.toLocaleString()}`
+                            : ''}
+                        </Text>
+                      </View>
+                      <Pressable
+                        onPress={() => {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                          if (isTriggered) {
+                            dismissTriggeredAlert(a.id);
+                          } else {
+                            Alert.alert('Delete Alert', `Remove ${a.tokenSymbol} price alert?`, [
+                              { text: 'Cancel', style: 'cancel' },
+                              {
+                                text: 'Delete',
+                                style: 'destructive',
+                                onPress: () => removeAlert(a.id),
+                              },
+                            ]);
+                          }
+                        }}
+                        style={({ pressed }) => [pressed && { opacity: 0.6 }]}
+                        hitSlop={8}
+                      >
+                        {isTriggered ? (
+                          <CheckIcon size={18} color={Colors.emerald} />
+                        ) : (
+                          <TrashIcon size={16} color={Colors.red} />
+                        )}
+                      </Pressable>
+                    </View>
+                  );
+                })}
+              </View>
+            ) : (
+              <View style={styles.emptyBox}>
+                <Text style={styles.emptyBoxText}>
+                  No alerts set. Tap Manage to create price alerts for any token.
+                </Text>
+              </View>
+            )}
+          </View>
+        ) : null}
+
         <View style={{ height: 28 }} />
       </ScrollView>
 
@@ -1136,6 +1327,15 @@ export function HomeScreen() {
             </Pressable>
           </Pressable>
         </Pressable>
+      </Modal>
+
+      {/* ALERTS MODAL */}
+      <Modal
+        visible={alertsOpen}
+        animationType="slide"
+        onRequestClose={() => setAlertsOpen(false)}
+      >
+        <AlertsScreen />
       </Modal>
 
       <ReceiptModal payment={receiptPayment} onClose={() => setReceiptPayment(null)} />
@@ -1535,4 +1735,88 @@ const styles = StyleSheet.create({
   receiveOutlineText: { fontFamily: Fonts.semiBold, fontSize: 14, color: Colors.textPrimary },
   reqAmtLink: { alignItems: 'center', paddingVertical: 4 },
   reqAmtText: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.emeraldDark },
+
+  // PnL Card
+  pnlCard: {
+    backgroundColor: Colors.bgCard,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    padding: 16,
+    gap: 12,
+    ...Shadows.soft,
+  },
+  pnlHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  pnlTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  pnlTitle: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.textPrimary },
+  pnlBody: { gap: 8 },
+  pnlMainStat: { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
+  pnlTotal: { fontFamily: Fonts.extraBold, fontSize: 22, color: Colors.textPrimary },
+  pnlDeltaPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  pnlDeltaText: { fontFamily: Fonts.semiBold, fontSize: 12 },
+  pnlTokenRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 4,
+  },
+  pnlTokenSymbol: {
+    fontFamily: Fonts.semiBold,
+    fontSize: 13,
+    color: Colors.textPrimary,
+    width: 56,
+  },
+  pnlTokenBal: {
+    fontFamily: Fonts.regular,
+    fontSize: 13,
+    color: Colors.textSecondary,
+    flex: 1,
+    textAlign: 'right',
+  },
+  pnlTokenDelta: { fontFamily: Fonts.semiBold, fontSize: 13, width: 80, textAlign: 'right' },
+
+  // Alert styles
+  alertRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+  },
+  alertInfo: { flex: 1, gap: 2 },
+  alertBadge: {
+    backgroundColor: Colors.red,
+    borderRadius: 999,
+    minWidth: 18,
+    height: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 5,
+  },
+  alertBadgeText: { fontFamily: Fonts.bold, fontSize: 10, color: '#FFFFFF' },
+  triggeredPill: {
+    backgroundColor: 'rgba(224,62,69,0.14)',
+    borderRadius: 999,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  triggeredPillText: { fontFamily: Fonts.semiBold, fontSize: 10, color: Colors.red },
+  activePill: {
+    backgroundColor: Colors.emeraldBg,
+    borderRadius: 999,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  activePillText: { fontFamily: Fonts.semiBold, fontSize: 10, color: Colors.emeraldDark },
 });

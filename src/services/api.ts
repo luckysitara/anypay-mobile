@@ -1,5 +1,14 @@
 import axios from 'axios';
-import type { Cluster, PaymentStatus, RateSnapshot, WalletToken } from '../types';
+import type {
+  Cluster,
+  PaymentStatus,
+  RateSnapshot,
+  WalletToken,
+  PriceAlert,
+  AlertType,
+  PortfolioPnl,
+  TokenSearchResult,
+} from '../types';
 
 const DEFAULT_TIMEOUT = 15_000;
 const ENV_API_BASE_URL = (process.env.EXPO_PUBLIC_API_BASE_URL || 'http://127.0.0.1:3088').trim();
@@ -293,5 +302,164 @@ export async function confirmPaymentOnBackend(
     return res.data;
   } catch (err: any) {
     throw new Error(extractApiError(err, 'Failed to confirm payment'));
+  }
+}
+
+// --- Kora paymaster — gasless transactions ---
+
+export interface KoraStatus {
+  available: boolean;
+  endpoint: string;
+  signerPubkey: string | null;
+  supportedFeeTokens: string[];
+}
+
+export interface KoraFeeEstimate {
+  feeInLamports: number;
+  feeInToken: string | null;
+  paymentAddress: string;
+  signerPubkey: string;
+}
+
+export async function fetchKoraStatus(overrideUrl?: string): Promise<KoraStatus> {
+  try {
+    const res = await client(overrideUrl).get('/api/kora/status');
+    return res.data;
+  } catch {
+    return { available: false, endpoint: '', signerPubkey: null, supportedFeeTokens: [] };
+  }
+}
+
+export async function estimateKoraFee(
+  transactionBase64: string,
+  feeTokenMint: string,
+  overrideUrl?: string
+): Promise<KoraFeeEstimate> {
+  try {
+    const res = await client(overrideUrl).post('/api/kora/estimate', {
+      transaction: transactionBase64,
+      feeToken: feeTokenMint,
+    });
+    return res.data;
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Failed to estimate Kora gas fee'));
+  }
+}
+
+export async function submitToKora(
+  signedTransactionBase64: string,
+  overrideUrl?: string
+): Promise<{ signature: string }> {
+  try {
+    const res = await client(overrideUrl).post('/api/kora/send', {
+      signedTransaction: signedTransactionBase64,
+    });
+    return res.data;
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Kora gasless transaction failed'));
+  }
+}
+
+// --- Portfolio PnL ---
+
+export async function fetchPortfolioPnl(
+  address: string,
+  cluster: Cluster,
+  overrideUrl?: string
+): Promise<PortfolioPnl> {
+  try {
+    const res = await client(overrideUrl).get('/api/wallet/pnl', {
+      params: { address, cluster },
+    });
+    return res.data;
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Failed to fetch portfolio PnL'));
+  }
+}
+
+export async function fetchOhlcv(
+  coinGeckoId: string,
+  days: number,
+  overrideUrl?: string
+): Promise<number[][]> {
+  try {
+    const res = await client(overrideUrl).get('/api/tokens/ohlcv', {
+      params: { id: coinGeckoId, days },
+    });
+    return res.data?.candles ?? [];
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Failed to fetch OHLCV data'));
+  }
+}
+
+export async function searchTokens(
+  query: string,
+  overrideUrl?: string
+): Promise<TokenSearchResult[]> {
+  try {
+    const res = await client(overrideUrl).get('/api/tokens/search', {
+      params: { q: query },
+    });
+    return res.data?.results ?? [];
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Token search failed'));
+  }
+}
+
+// --- Price Alerts ---
+
+export async function createAlertOnBackend(
+  params: {
+    walletAddress: string;
+    tokenCoinGeckoId: string;
+    tokenSymbol: string;
+    alertType: AlertType;
+    threshold: number;
+    expoPushToken: string;
+  },
+  overrideUrl?: string
+): Promise<PriceAlert> {
+  try {
+    const res = await client(overrideUrl).post('/api/alerts', params);
+    return res.data.alert;
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Failed to create alert'));
+  }
+}
+
+export async function fetchAlerts(
+  walletAddress: string,
+  overrideUrl?: string
+): Promise<PriceAlert[]> {
+  try {
+    const res = await client(overrideUrl).get('/api/alerts', {
+      params: { wallet: walletAddress },
+    });
+    return res.data?.alerts ?? [];
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Failed to fetch alerts'));
+  }
+}
+
+export async function deleteAlertOnBackend(
+  alertId: string,
+  overrideUrl?: string
+): Promise<void> {
+  try {
+    await client(overrideUrl).delete(`/api/alerts/${alertId}`);
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Failed to delete alert'));
+  }
+}
+
+export async function dismissAlertOnBackend(
+  alertId: string,
+  overrideUrl?: string
+): Promise<PriceAlert> {
+  try {
+    const res = await client(overrideUrl).post(`/api/alerts/${alertId}/dismiss`);
+    return res.data.alert;
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Failed to dismiss alert'));
   }
 }

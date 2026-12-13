@@ -11,6 +11,8 @@ import {
   buildSwapTxOnBackend,
   buildTransferTxOnBackend,
   submitSignedTxOnBackend,
+  estimateKoraFee,
+  submitToKora,
 } from './api';
 
 const APP_IDENTITY = {
@@ -277,6 +279,142 @@ export async function signAndSendTransfer(params: TransferParams): Promise<Trans
       success: false,
       signature: '',
       error: err?.message ?? 'Transaction failed or was rejected.',
+    };
+  }
+}
+
+/**
+ * Gasless transfer via Kora paymaster:
+ * 1) Backend builds unsigned tx (normal transfer)
+ * 2) Backend calls Kora estimateTransactionFee to get the token fee + payment address
+ * 3) App adds the SPL token fee payment instruction to the tx
+ * 4) User signs the full tx via MWA (transfer + tiny token fee — no SOL needed)
+ * 5) User-signed tx is sent to Kora's signAndSendTransaction
+ * 6) Kora co-signs as fee payer and broadcasts to Solana
+ *
+ * The user pays gas in USDC/USDT — the same token they're transferring.
+ * No server keypair, no SOL float, no subsidy.
+ */
+export async function signAndSendKoraTransfer(
+  params: TransferParams & { feeTokenMint?: string }
+): Promise<TransferResult> {
+  const {
+    cluster,
+    recipientBase58,
+    uiAmount,
+    splMint,
+    decimals,
+    referenceBase58,
+    memo,
+    authToken,
+    backendBaseUrl,
+    feeTokenMint,
+  } = params;
+
+  if (!isValidSolanaAddress(recipientBase58)) {
+    return { success: false, signature: '', error: 'Invalid recipient Solana address.' };
+  }
+  if (!Number.isFinite(uiAmount) || uiAmount <= 0) {
+    return { success: false, signature: '', error: 'Amount must be greater than zero.' };
+  }
+
+  const transact = await getMwaTransact();
+  if (!transact) {
+    return {
+      success: false,
+      signature: '',
+      error: 'Solana Mobile Wallet Adapter is unavailable on this device.',
+    };
+  }
+
+  // Default fee token: USDC on mainnet
+  const feeMint = feeTokenMint || 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+
+  try {
+    const result = await transact(async (wallet: any) => {
+      const auth = await authorizeSession(wallet, cluster, authToken);
+      const account = auth.accounts?.[0];
+      if (!account?.address) {
+        throw new Error('Wallet returned no authorized account.');
+      }
+      const senderPubkey = decodeAccountPublicKey(account.address);
+      const senderBase58 = senderPubkey.toBase58();
+
+      // Step 1: Build the unsigned transfer tx on the backend
+      const built = await buildTransferTxOnBackend(
+        {
+          cluster,
+          sender: senderBase58,
+          recipient: recipientBase58.trim(),
+          uiAmount,
+          splMint,
+          decimals,
+          reference: referenceBase58,
+          memo,
+        },
+        backendBaseUrl
+      );
+
+      // Step 2: Get the Kora fee estimate — how much token the user pays for gas
+      const feeEstimate = await estimateKoraFee(
+        built.transactionBase64,
+        feeMint,
+        backendBaseUrl
+      );
+
+      // Step 3: Add the token fee payment instruction to the transaction
+      const { createTransferInstruction, getAssociatedTokenAddress } =
+        require('@solana/spl-token');
+      const feeMintPubkey = new PublicKey(feeMint);
+      const paymentPubkey = new PublicKey(feeEstimate.paymentAddress);
+      const senderFeeAta = await getAssociatedTokenAddress(feeMintPubkey, senderPubkey);
+      const paymentAta = await getAssociatedTokenAddress(feeMintPubkey, paymentPubkey);
+
+      const feeBaseUnits = BigInt(feeEstimate.feeInToken || '0');
+      if (feeBaseUnits <= 0n) {
+        throw new Error('Kora returned invalid fee estimate.');
+      }
+
+      const tx = Transaction.from(Buffer.from(built.transactionBase64, 'base64'));
+
+      // Insert the fee payment as the first instruction
+      const feeIx = createTransferInstruction(
+        senderFeeAta,
+        paymentAta,
+        senderPubkey,
+        feeBaseUnits
+      );
+      tx.instructions.unshift(feeIx);
+
+      // Set Kora's signer as the fee payer (not the user)
+      tx.feePayer = new PublicKey(feeEstimate.signerPubkey);
+      tx.recentBlockhash = built.blockhash;
+
+      // Step 4: User signs via MWA
+      const signedTransactions = await wallet.signTransactions({
+        transactions: [tx],
+      });
+
+      const signedBase64 = Buffer.from(
+        signedTransactions[0].serialize({ requireAllSignatures: false, verifySignatures: false })
+      ).toString('base64');
+
+      // Step 5: Send to Kora — it co-signs as fee payer and broadcasts
+      const submitted = await submitToKora(signedBase64, backendBaseUrl);
+
+      return {
+        success: true,
+        signature: submitted.signature,
+        authToken: auth.auth_token || authToken,
+      };
+    });
+
+    return result as TransferResult;
+  } catch (err: any) {
+    return {
+      success: false,
+      signature: '',
+      error: err?.message ?? 'Gasless transaction failed.',
     };
   }
 }

@@ -9,15 +9,23 @@ import {
   WalletToken,
   Payment,
   RateSnapshot,
+  PriceAlert,
+  PortfolioPnl,
 } from '../types';
 import { connectWallet, deauthorizeWallet } from '../services/wallet';
 import {
   fetchLiveRates,
   fetchWalletActivity,
   fetchWalletBalances,
+  fetchPortfolioPnl,
+  fetchAlerts,
+  createAlertOnBackend,
+  deleteAlertOnBackend,
+  dismissAlertOnBackend,
   OnChainSignatureSummary,
   TokenPriceData,
 } from '../services/api';
+import type { AlertType } from '../types';
 
 export const CALCULATOR_SYMBOLS = ['SOL', 'USDC', 'USDT', 'BONK', 'JUP', 'WIF'] as const;
 
@@ -33,11 +41,18 @@ interface AppState {
   payments: Payment[];
   onChainSignatures: OnChainSignatureSummary[];
 
+  portfolioPnl: PortfolioPnl | null;
+  isLoadingPnl: boolean;
+  alerts: PriceAlert[];
+  isLoadingAlerts: boolean;
+  expoPushToken: string;
+
   selectedCurrency: FiatCurrency;
   amountInput: string;
   chargeNote: string;
   hideBalances: boolean;
   settingsOpen: boolean;
+  hasOnboarded: boolean;
 
   isConnectingWallet: boolean;
   walletError: string | null;
@@ -49,6 +64,7 @@ interface AppState {
   setChargeNote: (v: string) => void;
   toggleHideBalances: () => void;
   setSettingsOpen: (open: boolean) => void;
+  completeOnboarding: () => void;
   setBackendTestResult: (r: string | null) => void;
   clearWalletError: () => void;
   disconnectWallet: () => Promise<void>;
@@ -57,6 +73,17 @@ interface AppState {
   refreshTokens: () => Promise<void>;
   refreshOnChainActivity: () => Promise<void>;
   refreshAll: () => Promise<void>;
+  refreshPnl: () => Promise<void>;
+  refreshAlerts: () => Promise<void>;
+  createAlert: (params: {
+    tokenCoinGeckoId: string;
+    tokenSymbol: string;
+    alertType: AlertType;
+    threshold: number;
+  }) => Promise<PriceAlert>;
+  removeAlert: (alertId: string) => Promise<void>;
+  dismissTriggeredAlert: (alertId: string) => Promise<void>;
+  setExpoPushToken: (token: string) => void;
   connectRealWallet: () => Promise<void>;
   addPayment: (payment: Payment) => void;
   updatePayment: (id: string, patch: Partial<Payment>) => void;
@@ -101,11 +128,18 @@ export const useAppStore = create<AppState>()(
       payments: [],
       onChainSignatures: [],
 
+      portfolioPnl: null,
+      isLoadingPnl: false,
+      alerts: [],
+      isLoadingAlerts: false,
+      expoPushToken: '',
+
       selectedCurrency: FIAT_CURRENCIES[0],
       amountInput: '0',
       chargeNote: '',
       hideBalances: false,
       settingsOpen: false,
+      hasOnboarded: false,
 
       isConnectingWallet: false,
       walletError: null,
@@ -126,6 +160,7 @@ export const useAppStore = create<AppState>()(
       setChargeNote: (v) => set({ chargeNote: v.slice(0, 64) }),
       toggleHideBalances: () => set((s) => ({ hideBalances: !s.hideBalances })),
       setSettingsOpen: (open) => set({ settingsOpen: open }),
+      completeOnboarding: () => set({ hasOnboarded: true }),
       setBackendTestResult: (r) => set({ backendTestResult: r }),
       clearWalletError: () => set({ walletError: null }),
 
@@ -208,11 +243,84 @@ export const useAppStore = create<AppState>()(
         set({ onChainSignatures: sigs });
       },
 
+      refreshPnl: async () => {
+        const { walletSession, settings } = get();
+        if (!walletSession.connected || !walletSession.publicKeyBase58) return;
+
+        set({ isLoadingPnl: true });
+        try {
+          const pnl = await fetchPortfolioPnl(
+            walletSession.publicKeyBase58,
+            settings.cluster,
+            settings.backendBaseUrl
+          );
+          set({ portfolioPnl: pnl, isLoadingPnl: false });
+        } catch {
+          set({ isLoadingPnl: false });
+        }
+      },
+
+      refreshAlerts: async () => {
+        const { walletSession, settings } = get();
+        if (!walletSession.connected || !walletSession.publicKeyBase58) return;
+
+        set({ isLoadingAlerts: true });
+        try {
+          const alerts = await fetchAlerts(
+            walletSession.publicKeyBase58,
+            settings.backendBaseUrl
+          );
+          set({ alerts, isLoadingAlerts: false });
+        } catch {
+          set({ isLoadingAlerts: false });
+        }
+      },
+
+      createAlert: async (params) => {
+        const { walletSession, settings, expoPushToken } = get();
+        if (!walletSession.connected || !walletSession.publicKeyBase58) {
+          throw new Error('Wallet not connected');
+        }
+
+        const alert = await createAlertOnBackend(
+          {
+            walletAddress: walletSession.publicKeyBase58,
+            tokenCoinGeckoId: params.tokenCoinGeckoId,
+            tokenSymbol: params.tokenSymbol,
+            alertType: params.alertType,
+            threshold: params.threshold,
+            expoPushToken,
+          },
+          settings.backendBaseUrl
+        );
+
+        set((state) => ({ alerts: [alert, ...state.alerts] }));
+        return alert;
+      },
+
+      removeAlert: async (alertId) => {
+        const { settings } = get();
+        await deleteAlertOnBackend(alertId, settings.backendBaseUrl);
+        set((state) => ({ alerts: state.alerts.filter((a) => a.id !== alertId) }));
+      },
+
+      dismissTriggeredAlert: async (alertId) => {
+        const { settings } = get();
+        const updated = await dismissAlertOnBackend(alertId, settings.backendBaseUrl);
+        set((state) => ({
+          alerts: state.alerts.map((a) => (a.id === alertId ? updated : a)),
+        }));
+      },
+
+      setExpoPushToken: (token) => set({ expoPushToken: token }),
+
       refreshAll: async () => {
         await Promise.all([
           get().refreshRates(),
           get().refreshTokens(),
           get().refreshOnChainActivity(),
+          get().refreshPnl(),
+          get().refreshAlerts(),
         ]);
       },
 
@@ -270,9 +378,12 @@ export const useAppStore = create<AppState>()(
         payments: state.payments,
         selectedCurrency: state.selectedCurrency,
         walletSession: state.walletSession,
+        hasOnboarded: state.hasOnboarded,
         hideBalances: state.hideBalances,
         rates: state.rates,
         marketPrices: state.marketPrices,
+        alerts: state.alerts,
+        expoPushToken: state.expoPushToken,
       }),
     }
   )
