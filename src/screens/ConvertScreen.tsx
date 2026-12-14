@@ -407,7 +407,7 @@ export function ConvertScreen() {
           })}
         </View>
 
-        <CoinGeckoAttribution sourceStatus={rates.sourceLabel} />
+        <CoinGeckoAttribution variant="banner" />
         <View style={{ height: 30 }} />
       </ScrollView>
     </KeyboardAvoidingView>

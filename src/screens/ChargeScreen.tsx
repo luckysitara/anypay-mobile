@@ -395,7 +395,7 @@ export function ChargeScreen() {
           <Text style={styles.newChargeText}>New Charge</Text>
         </Pressable>
 
-        <CoinGeckoAttribution sourceStatus={rates.sourceLabel} />
+        <CoinGeckoAttribution variant="banner" />
         <View style={{ height: 32 }} />
 
         <ReceiptModal payment={receiptPayment} onClose={() => setReceiptPayment(null)} />
@@ -625,9 +625,7 @@ export function ChargeScreen() {
         </Pressable>
 
         <View style={styles.footerRow}>
-          <CoinGeckoAttribution
-            sourceStatus={isRefreshingRates ? 'Updating...' : rates.sourceLabel}
-          />
+          <CoinGeckoAttribution variant="badge" />
         </View>
 
         <View style={{ height: 32 }} />

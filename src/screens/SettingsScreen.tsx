@@ -303,9 +303,9 @@ export function SettingsScreen({ onClose }: Props) {
         {/* Data Sources */}
         <View style={styles.card}>
           <Text style={styles.heading}>Data Sources</Text>
-          <View style={{ gap: 6 }}>
-            <CoinGeckoAttribution />
-            <CoinGeckoAttribution isOnChainData />
+          <View style={{ gap: 10 }}>
+            <CoinGeckoAttribution variant="banner" />
+            <CoinGeckoAttribution variant="badge" isOnChainData />
           </View>
         </View>
 

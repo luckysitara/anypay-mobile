@@ -448,7 +448,7 @@ export function HomeScreen() {
             <View style={styles.tickerLabelRow}>
               <TrendingUpIcon size={14} color={Colors.emeraldDark} />
               <Text style={styles.tickerLabel}>Live Solana Markets</Text>
-              <CoinGeckoAttribution sourceStatus={rates.sourceLabel} />
+              <CoinGeckoAttribution variant="badge" />
             </View>
             <View style={styles.tickerContainer}>
               <Animated.View
@@ -912,6 +912,9 @@ export function HomeScreen() {
             </View>
           </LinearGradient>
         </Pressable>
+
+        {/* CoinGecko Attribution Banner */}
+        <CoinGeckoAttribution variant="banner" />
 
         {/* Wallet Assets List */}
         {walletSession.connected ? (
