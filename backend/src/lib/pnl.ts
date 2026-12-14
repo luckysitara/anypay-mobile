@@ -1,5 +1,10 @@
 import { getWalletTokenBalances, type Cluster } from './solana.js';
-import { getLiveRates, getConfig } from './coingecko.js';
+import {
+  getLiveRates,
+  getConfig,
+  getTokenPricesByContract,
+  searchOnchainSolanaTokens,
+} from './coingecko.js';
 
 export interface TokenPnlEntry {
   symbol: string;
@@ -29,17 +34,32 @@ export async function getPortfolioPnl(address: string, cluster: Cluster): Promis
     getLiveRates().catch(() => null),
   ]);
 
+  // Fetch CoinGecko contract + Onchain prices for any tokens not in SOLANA_TOKENS
+  const unpricedMints = rawTokens
+    .filter((t) => !rates?.prices[t.symbol] && t.mintAddress && t.mintAddress.length > 10)
+    .map((t) => t.mintAddress);
+  const contractPrices =
+    unpricedMints.length > 0
+      ? await getTokenPricesByContract(unpricedMints).catch(() => ({} as Record<string, { usdPrice: number; change24hPct: number }>))
+      : ({} as Record<string, { usdPrice: number; change24hPct: number }>);
+
   let totalPortfolioUsd = 0;
   let totalPnl24h = 0;
   let totalValueYesterday = 0;
 
   const tokens: TokenPnlEntry[] = rawTokens.map((t) => {
     const price = rates?.prices[t.symbol];
+    const cp = contractPrices[t.mintAddress];
     const usdPrice =
       price?.usdPrice ??
+      (cp && cp.usdPrice > 0 ? cp.usdPrice : undefined) ??
       t.jupUsdPrice ??
       (t.symbol === 'USDC' || t.symbol === 'USDT' ? 1.0 : 0);
-    const change24hPct = price?.change24hPct ?? t.jupChange24hPct ?? 0;
+    const change24hPct =
+      price?.change24hPct ??
+      (cp && cp.usdPrice > 0 ? cp.change24hPct : undefined) ??
+      t.jupChange24hPct ??
+      0;
     const usdBalance = t.balance * usdPrice;
 
     // 24h PnL: if current value includes X% change, then yesterday's value was
@@ -98,23 +118,80 @@ export async function fetchOhlcv(
 
 export async function searchTokens(
   query: string
-): Promise<Array<{ id: string; symbol: string; name: string; thumb: string; market_cap_rank: number | null }>> {
+): Promise<
+  Array<{
+    id: string;
+    symbol: string;
+    name: string;
+    thumb: string;
+    market_cap_rank: number | null;
+    mintAddress?: string;
+    isOnchain?: boolean;
+  }>
+> {
+  const trimmed = query.trim();
   const { baseUrl, headers } = getConfig();
-  const url = `${baseUrl}/search?query=${encodeURIComponent(query.trim())}`;
+  const isMint = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(trimmed);
 
-  const res = await fetch(url, { headers });
-  if (!res.ok) {
-    throw new Error(`CoinGecko search HTTP ${res.status}`);
+  // Query both CoinGecko standard /search and CoinGecko Onchain Solana pools in parallel
+  const [standardResults, onchainResults] = await Promise.all([
+    isMint
+      ? Promise.resolve([])
+      : fetch(`${baseUrl}/search?query=${encodeURIComponent(trimmed)}`, {
+          headers,
+          signal: AbortSignal.timeout(6000),
+        })
+          .then(async (res) => {
+            if (!res.ok) return [];
+            const json = (await res.json()) as any;
+            const coins: any[] = json.coins || [];
+            return coins.slice(0, 15).map((c: any) => ({
+              id: c.id ?? '',
+              symbol: c.symbol ?? '',
+              name: c.name ?? '',
+              thumb: c.thumb ?? c.large ?? '',
+              market_cap_rank: c.market_cap_rank ?? null,
+              isOnchain: false,
+            }));
+          })
+          .catch(() => []),
+    searchOnchainSolanaTokens(trimmed).catch(() => []),
+  ]);
+
+  // Merge: if user pasted a mint, put Onchain match first; otherwise standard coins + long-tail Solana DEX tokens
+  const seenIds = new Set<string>();
+  const merged: Array<{
+    id: string;
+    symbol: string;
+    name: string;
+    thumb: string;
+    market_cap_rank: number | null;
+    mintAddress?: string;
+    isOnchain?: boolean;
+  }> = [];
+
+  const primary = isMint ? onchainResults : standardResults;
+  const secondary = isMint ? standardResults : onchainResults;
+
+  for (const item of [...primary, ...secondary]) {
+    const key = (item.id || item.symbol).toLowerCase();
+    if (!key || seenIds.has(key)) continue;
+    seenIds.add(key);
+    const mintAddress =
+      'mintAddress' in item && typeof item.mintAddress === 'string' && item.mintAddress
+        ? item.mintAddress
+        : undefined;
+    merged.push({
+      id: item.id,
+      symbol: item.symbol,
+      name: item.name,
+      thumb: item.thumb,
+      market_cap_rank: item.market_cap_rank,
+      ...(mintAddress ? { mintAddress } : {}),
+      isOnchain: item.isOnchain,
+    });
+    if (merged.length >= 20) break;
   }
 
-  const json = (await res.json()) as any;
-  const coins: any[] = json.coins || [];
-
-  return coins.slice(0, 20).map((c: any) => ({
-    id: c.id ?? '',
-    symbol: c.symbol ?? '',
-    name: c.name ?? '',
-    thumb: c.thumb ?? c.large ?? '',
-    market_cap_rank: c.market_cap_rank ?? null,
-  }));
+  return merged;
 }

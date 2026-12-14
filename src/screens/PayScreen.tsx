@@ -23,6 +23,8 @@ import type { RootTabParamList } from '../../App';
 import { Colors, Gradients, Shadows } from '../theme/colors';
 import { Fonts } from '../theme/typography';
 import { ReceiptModal } from '../components/ReceiptModal';
+import { TokenInspectorModal } from '../components/TokenInspectorModal';
+import { CoinGeckoAttribution } from '../components/CoinGeckoAttribution';
 import { CloseIcon, CopyIcon, ScanIcon, SendIcon } from '../components/Icons';
 import {
   useAppStore,
@@ -118,6 +120,9 @@ export function PayScreen() {
 
   const [permission, requestPermission] = useCameraPermissions();
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [scanTarget, setScanTarget] = useState<'pay' | 'inspect'>('pay');
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [inspectorMint, setInspectorMint] = useState<string | undefined>(undefined);
   const [scanning, setScanning] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [paying, setPaying] = useState(false);
@@ -284,7 +289,26 @@ export function PayScreen() {
   const handleBarcodeScan = ({ data }: { data: string }) => {
     if (scanning) return;
     setScanning(true);
-    const parsed = parsePaymentInput(data);
+    const trimmed = data.trim();
+
+    if (scanTarget === 'inspect') {
+      const parsed = parsePaymentInput(trimmed);
+      const mintCandidate = parsed?.splToken || parsed?.recipient || trimmed;
+      if (isValidSolanaAddress(mintCandidate)) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        setScannerOpen(false);
+        setInspectorMint(mintCandidate);
+        setInspectorOpen(true);
+        setScanTarget('pay');
+        return;
+      }
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      Alert.alert('Unrecognized Token QR', 'Please scan a Solana token mint address QR code.');
+      setTimeout(() => setScanning(false), 1800);
+      return;
+    }
+
+    const parsed = parsePaymentInput(trimmed);
     if (parsed) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       applyParsedPayment(parsed);
@@ -527,7 +551,10 @@ export function PayScreen() {
         {/* Compact Action Row */}
         <View style={styles.quickActionRow}>
           <Pressable
-            onPress={openScanner}
+            onPress={() => {
+              setScanTarget('pay');
+              openScanner();
+            }}
             style={({ pressed }) => [{ flex: 1 }, pressed && { opacity: 0.85 }]}
           >
             <LinearGradient
@@ -549,6 +576,26 @@ export function PayScreen() {
             <Text style={styles.pastePillText}>Paste</Text>
           </Pressable>
         </View>
+
+        {/* Scan Before You Buy — CoinGecko Onchain Token Inspector */}
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            setInspectorOpen(true);
+          }}
+          style={({ pressed }) => [styles.inspectorBanner, pressed && { opacity: 0.82 }]}
+        >
+          <View style={styles.inspectorIcon}>
+            <ScanIcon size={16} color={Colors.emeraldDark} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.inspectorTitle}>Scan Before You Buy</Text>
+            <Text style={styles.inspectorSub}>
+              Check DEX liquidity, GT security score & top holders via CoinGecko Onchain
+            </Text>
+          </View>
+          <Text style={styles.inspectorAction}>Inspect ›</Text>
+        </Pressable>
 
         {/* Recent Sent Recipients */}
         {recentRecipients.length > 0 ? (
@@ -858,6 +905,7 @@ export function PayScreen() {
           )}
         </View>
 
+        <CoinGeckoAttribution variant="banner" isOnChainData />
         <View style={{ height: 30 }} />
       </ScrollView>
 
@@ -881,17 +929,36 @@ export function PayScreen() {
               <View style={[styles.camCorner, styles.camBL]} />
               <View style={[styles.camCorner, styles.camBR]} />
             </View>
-            <Text style={styles.cameraHint}>Point at any Solana Pay QR code</Text>
+            <Text style={styles.cameraHint}>
+              {scanTarget === 'inspect'
+                ? 'Point at any Solana token mint QR code'
+                : 'Point at any Solana Pay QR code'}
+            </Text>
           </View>
           <Pressable
             style={({ pressed }) => [styles.closeCamBtn, pressed && { opacity: 0.75 }]}
-            onPress={() => setScannerOpen(false)}
+            onPress={() => {
+              setScannerOpen(false);
+              setScanTarget('pay');
+            }}
           >
             <CloseIcon size={18} color="#FFFFFF" />
             <Text style={styles.closeCamText}>Close</Text>
           </Pressable>
         </View>
       </Modal>
+
+      <TokenInspectorModal
+        visible={inspectorOpen}
+        initialMint={inspectorMint}
+        overrideUrl={settings.backendBaseUrl}
+        onClose={() => setInspectorOpen(false)}
+        onRequestScan={() => {
+          setInspectorOpen(false);
+          setScanTarget('inspect');
+          setTimeout(() => openScanner(), 250);
+        }}
+      />
 
       <ReceiptModal payment={receiptPayment} onClose={() => setReceiptPayment(null)} />
     </KeyboardAvoidingView>
@@ -927,6 +994,30 @@ const styles = StyleSheet.create({
     ...Shadows.soft,
   },
   pastePillText: { fontFamily: Fonts.semiBold, fontSize: 14, color: Colors.textPrimary },
+
+  inspectorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: Colors.bgCard,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(0, 184, 118, 0.25)',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    ...Shadows.soft,
+  },
+  inspectorIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    backgroundColor: Colors.emeraldBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inspectorTitle: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.textPrimary },
+  inspectorSub: { fontFamily: Fonts.regular, fontSize: 11, color: Colors.textMuted, marginTop: 1 },
+  inspectorAction: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.emeraldDark },
 
   recentBlock: { gap: 8 },
   blockLabel: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.textMuted, paddingHorizontal: 2 },

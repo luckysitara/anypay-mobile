@@ -1,5 +1,5 @@
 import db from './db.js';
-import { getConfig } from './coingecko.js';
+import { getConfig, getOnchainTokenPrices } from './coingecko.js';
 
 export type AlertType = 'price_above' | 'price_below' | 'pct_change_up' | 'pct_change_down' | 'volume_above' | 'mcap_above' | 'mcap_below';
 export type AlertStatus = 'active' | 'triggered' | 'dismissed';
@@ -109,13 +109,17 @@ export async function checkAlerts(): Promise<PriceAlert[]> {
   if (active.length === 0) return [];
 
   const uniqueIds = [...new Set(active.map((a) => a.tokenCoinGeckoId))];
+  const standardIds = uniqueIds.filter((id) => !id.startsWith('solana:'));
+  const onchainMints = uniqueIds
+    .filter((id) => id.startsWith('solana:'))
+    .map((id) => id.slice('solana:'.length));
 
   const BATCH_SIZE = 200;
   const dataMap: Record<string, { price: number; pct24h?: number; vol24h?: number; mcap?: number }> = {};
   const { baseUrl, headers } = getConfig();
 
-  for (let i = 0; i < uniqueIds.length; i += BATCH_SIZE) {
-    const batch = uniqueIds.slice(i, i + BATCH_SIZE);
+  for (let i = 0; i < standardIds.length; i += BATCH_SIZE) {
+    const batch = standardIds.slice(i, i + BATCH_SIZE);
     const url = `${baseUrl}/simple/price?ids=${batch.join(',')}&vs_currencies=usd&include_24hr_change=true&include_24hr_vol=true&include_market_cap=true`;
     try {
       const res = await fetch(url, { headers });
@@ -133,6 +137,25 @@ export async function checkAlerts(): Promise<PriceAlert[]> {
       }
     } catch {
       // Skip batch on error
+    }
+  }
+
+  // Evaluate long-tail Solana tokens via CoinGecko Onchain API
+  if (onchainMints.length > 0) {
+    try {
+      const ocPrices = await getOnchainTokenPrices(onchainMints);
+      for (const [mint, oc] of Object.entries(ocPrices)) {
+        if (oc.usdPrice > 0) {
+          dataMap[`solana:${mint}`] = {
+            price: oc.usdPrice,
+            pct24h: oc.change24hPct,
+            vol24h: oc.volume24hUsd,
+            mcap: oc.marketCapUsd,
+          };
+        }
+      }
+    } catch {
+      // Skip onchain batch on error
     }
   }
 

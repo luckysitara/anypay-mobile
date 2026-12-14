@@ -382,12 +382,14 @@ export async function fetchPortfolioPnl(
 export async function fetchOhlcv(
   coinGeckoId: string,
   days: number,
-  overrideUrl?: string
+  overrideUrl?: string,
+  poolAddress?: string
 ): Promise<number[][]> {
   try {
-    const res = await client(overrideUrl).get('/api/tokens/ohlcv', {
-      params: { id: coinGeckoId, days },
-    });
+    const params: Record<string, string | number> = { days };
+    if (poolAddress) params.pool = poolAddress;
+    else params.id = coinGeckoId;
+    const res = await client(overrideUrl).get('/api/tokens/ohlcv', { params });
     return res.data?.candles ?? [];
   } catch (err: any) {
     throw new Error(extractApiError(err, 'Failed to fetch OHLCV data'));
@@ -460,9 +462,65 @@ export interface JupiterOnChain {
   stats24h: { priceChange: number; volume: number; buys: number; sells: number; traders: number };
 }
 
+export interface OnchainPoolSummary {
+  address: string;
+  name: string;
+  poolCreatedAt: string | null;
+  reserveUsd: number;
+  volume24hUsd: number;
+  priceChange5m: number;
+  priceChange1h: number;
+  priceChange6h: number;
+  priceChange24h: number;
+  buys24h: number;
+  sells24h: number;
+  buyers24h: number;
+  sellers24h: number;
+  uniqueTraders24h: number;
+  buys1h: number;
+  sells1h: number;
+}
+
+export interface OnchainTopHolder {
+  rank: number;
+  address: string;
+  label: string | null;
+  percentage: number;
+  valueUsd: number;
+}
+
+export interface CoinGeckoOnchain {
+  address: string;
+  name: string;
+  symbol: string;
+  decimals: number;
+  imageUrl: string;
+  coingeckoCoinId: string | null;
+  priceUsd: number;
+  fdvUsd: number;
+  marketCapUsd: number;
+  totalReserveUsd: number;
+  volume24hUsd: number;
+  gtScore: number | null;
+  gtVerified: boolean;
+  holdersCount: number | null;
+  top10HoldersPct: number | null;
+  mintAuthority: 'yes' | 'no' | 'unknown';
+  freezeAuthority: 'yes' | 'no' | 'unknown';
+  isHoneypot: 'yes' | 'no' | 'unknown';
+  developerHoldingPct: number | null;
+  websites: string[];
+  twitterHandle: string | null;
+  description: string;
+  topPool: OnchainPoolSummary | null;
+  topPoolsCount: number;
+  topHolders: OnchainTopHolder[];
+}
+
 export interface TokenAnalytics {
   mint: string;
   coingecko: CoinGeckoDetail | null;
+  onchain: CoinGeckoOnchain | null;
   jupiter: JupiterOnChain | null;
 }
 

@@ -1,7 +1,13 @@
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
-import { getLiveRates, getTokenPricesByContract, getCoinGeckoTokenDetail } from './lib/coingecko.js';
+import {
+  getLiveRates,
+  getTokenPricesByContract,
+  getCoinGeckoTokenDetail,
+  getOnchainTokenAnalytics,
+  getOnchainPoolOhlcv,
+} from './lib/coingecko.js';
 import { getJupiterQuote } from './lib/jupiter.js';
 import {
   USDC_MINT_BY_CLUSTER,
@@ -569,23 +575,33 @@ app.get('/api/wallet/pnl', async (req, res) => {
   }
 });
 
-// 15. OHLCV chart data for a token
+// 15. OHLCV chart data for a token (CoinGecko coin ID OR Solana Onchain DEX pool)
 app.get('/api/tokens/ohlcv', async (req, res) => {
   const coinGeckoId = String(req.query.id || '').trim();
+  const poolAddress = String(req.query.pool || '').trim();
   const days = Number(req.query.days || 7);
 
-  if (!coinGeckoId) {
-    res.status(400).json({ error: 'CoinGecko token id is required' });
+  if (!coinGeckoId && !poolAddress) {
+    res.status(400).json({ error: 'CoinGecko token id or Solana pool address is required' });
     return;
   }
-  if (!checkRateLimit(`ohlcv:${coinGeckoId}`, 20, 60_000)) {
+  const rateKey = poolAddress || coinGeckoId;
+  if (!checkRateLimit(`ohlcv:${rateKey}`, 25, 60_000)) {
     res.status(429).json({ error: 'Rate limit exceeded' });
     return;
   }
 
   try {
-    const data = await fetchOhlcv(coinGeckoId, days);
-    res.json({ id: coinGeckoId, days, candles: data });
+    const data = poolAddress
+      ? await getOnchainPoolOhlcv(poolAddress, days)
+      : await fetchOhlcv(coinGeckoId, days);
+    res.json({
+      id: coinGeckoId || poolAddress,
+      pool: poolAddress || undefined,
+      source: poolAddress ? 'coingecko_onchain' : 'coingecko',
+      days,
+      candles: data,
+    });
   } catch (err: any) {
     res.status(502).json({ error: err?.message || 'Failed to fetch OHLCV data' });
   }
@@ -761,9 +777,10 @@ app.get('/api/tokens/analytics', async (req, res) => {
   }
 
   try {
-    // Fetch CoinGecko (market data) and Jupiter (on-chain Solana data) in parallel
-    const [cgDetail, jupData] = await Promise.all([
+    // Fetch CoinGecko Market, CoinGecko Onchain (Solana DEX/Security/Holders), and Jupiter in parallel
+    const [cgDetail, cgOnchain, jupData] = await Promise.all([
       getCoinGeckoTokenDetail(mint).catch(() => null),
+      getOnchainTokenAnalytics(mint).catch(() => null),
       (async () => {
         try {
           const jupHeaders: Record<string, string> = { Accept: 'application/json' };
@@ -781,14 +798,14 @@ app.get('/api/tokens/analytics', async (req, res) => {
       })(),
     ]);
 
-    if (!cgDetail && !jupData) {
+    if (!cgDetail && !cgOnchain && !jupData) {
       res.status(404).json({ error: 'Token not found on CoinGecko or Jupiter' });
       return;
     }
 
     const analytics = {
       mint,
-      // --- CoinGecko data (primary source) ---
+      // --- CoinGecko Market data (primary source) ---
       coingecko: cgDetail ? {
         id: cgDetail.id,
         symbol: cgDetail.symbol,
@@ -820,6 +837,8 @@ app.get('/api/tokens/analytics', async (req, res) => {
         description: cgDetail.description,
         categories: cgDetail.categories,
       } : null,
+      // --- CoinGecko Onchain API (51M+ long-tail DEX pools, GT security score, holders, trades) ---
+      onchain: cgOnchain,
       // --- Jupiter on-chain data (Solana-specific supplement) ---
       jupiter: jupData ? {
         holderCount: jupData.holderCount ?? 0,

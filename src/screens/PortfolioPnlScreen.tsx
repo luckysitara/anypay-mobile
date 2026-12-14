@@ -30,20 +30,32 @@ const SCREEN_WIDTH = Dimensions.get('window').width;
 const CHART_WIDTH = SCREEN_WIDTH - 64;
 const CHART_HEIGHT = 100;
 
-// --- OHLCV Chart ---
-function MiniChart({ coinGeckoId, overrideUrl }: { coinGeckoId: string; overrideUrl?: string }) {
+// --- OHLCV Chart (supports both CoinGecko Coin ID and CoinGecko Onchain Solana DEX Pool) ---
+function MiniChart({
+  coinGeckoId,
+  poolAddress,
+  overrideUrl,
+}: {
+  coinGeckoId?: string;
+  poolAddress?: string;
+  overrideUrl?: string;
+}) {
   const [candles, setCandles] = useState<number[][]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    if (!coinGeckoId && !poolAddress) {
+      setLoading(false);
+      return;
+    }
     let c = false;
     setLoading(true);
-    fetchOhlcv(coinGeckoId, 7, overrideUrl)
+    fetchOhlcv(coinGeckoId || '', 7, overrideUrl, poolAddress)
       .then((d) => { if (!c) setCandles(d); })
       .catch(() => {})
       .finally(() => { if (!c) setLoading(false); });
     return () => { c = true; };
-  }, [coinGeckoId, overrideUrl]);
+  }, [coinGeckoId, poolAddress, overrideUrl]);
 
   if (loading) return <ActivityIndicator size="small" color={Colors.emerald} style={{ padding: 20 }} />;
   if (candles.length < 2) return null;
@@ -81,7 +93,7 @@ const SYMBOL_TO_CG_ID: Record<string, string> = {
   RAY: 'raydium', PYTH: 'pyth-network', RNDR: 'render-token',
   HNT: 'helium', JITO: 'jito-governance-token', W: 'wormhole',
   ORCA: 'orca', FIDA: 'bonfida', MNDE: 'marinade',
-  BP: 'backpack-token', JitoSOL: 'jito-staked-sol',
+  SKR: 'seeker', BP: 'backpack', JitoSOL: 'jito-staked-sol',
 };
 
 function formatCompact(n: number): string {
@@ -96,28 +108,30 @@ function formatPct(n: number): string {
   return `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
 }
 
-function generateInsight(cg: any, jup: any, symbol: string, change24h: number): string {
+function generateInsight(cg: any, oc: any, jup: any, symbol: string, change24h: number): string {
   const parts: string[] = [];
+  const effectiveChange = change24h || oc?.topPool?.priceChange24h || cg?.priceChange24h || 0;
 
-  if (cg) {
-    if (Math.abs(change24h) < 0.5) {
+  if (cg || oc) {
+    if (Math.abs(effectiveChange) < 0.5) {
       parts.push(`${symbol} has been trading sideways over the past 24h with minimal price movement.`);
-    } else if (change24h > 0) {
-      parts.push(`${symbol} is up ${change24h.toFixed(1)}% in the last 24 hours.`);
+    } else if (effectiveChange > 0) {
+      parts.push(`${symbol} is up ${effectiveChange.toFixed(1)}% in the last 24 hours.`);
     } else {
-      parts.push(`${symbol} has dropped ${Math.abs(change24h).toFixed(1)}% in the last 24 hours.`);
+      parts.push(`${symbol} has dropped ${Math.abs(effectiveChange).toFixed(1)}% in the last 24 hours.`);
     }
 
-    if (cg.totalVolume > 0) {
-      parts.push(`24h trading volume is ${formatCompact(cg.totalVolume)}.`);
+    const vol24h = cg?.totalVolume || oc?.volume24hUsd || 0;
+    if (vol24h > 0) {
+      parts.push(`24h trading volume is ${formatCompact(vol24h)}.`);
     }
 
-    if (cg.priceChange7d && Math.abs(cg.priceChange7d) > 1) {
+    if (cg?.priceChange7d && Math.abs(cg.priceChange7d) > 1) {
       const dir7d = cg.priceChange7d > 0 ? 'up' : 'down';
       parts.push(`Over 7 days, ${dir7d} ${Math.abs(cg.priceChange7d).toFixed(1)}%.`);
     }
 
-    if (cg.ath > 0 && cg.currentPrice > 0) {
+    if (cg?.ath > 0 && cg?.currentPrice > 0) {
       const fromAth = ((cg.currentPrice - cg.ath) / cg.ath) * 100;
       if (fromAth < -50) {
         parts.push(`Currently ${Math.abs(fromAth).toFixed(0)}% below its all-time high of $${cg.ath < 0.01 ? cg.ath.toFixed(6) : cg.ath.toFixed(2)}.`);
@@ -125,30 +139,36 @@ function generateInsight(cg: any, jup: any, symbol: string, change24h: number): 
     }
   }
 
-  if (jup) {
-    const h24 = jup.stats24h;
-    if (h24 && h24.buys > 0 && h24.sells > 0) {
-      const ratio = h24.buys / h24.sells;
-      if (ratio > 1.5) parts.push(`Strong buy pressure — ${h24.buys.toLocaleString()} buys vs ${h24.sells.toLocaleString()} sells.`);
-      else if (ratio < 0.67) parts.push(`Heavy sell pressure — ${h24.sells.toLocaleString()} sells vs ${h24.buys.toLocaleString()} buys.`);
-      else parts.push(`Balanced trading with ${h24.buys.toLocaleString()} buys and ${h24.sells.toLocaleString()} sells.`);
-    }
+  // Prefer CoinGecko Onchain DEX activity & security signals, fall back to Jupiter
+  const buys24h = oc?.topPool?.buys24h ?? jup?.stats24h?.buys ?? 0;
+  const sells24h = oc?.topPool?.sells24h ?? jup?.stats24h?.sells ?? 0;
+  if (buys24h > 0 && sells24h > 0) {
+    const ratio = buys24h / sells24h;
+    if (ratio > 1.5) parts.push(`Strong onchain buy pressure — ${buys24h.toLocaleString()} buys vs ${sells24h.toLocaleString()} sells.`);
+    else if (ratio < 0.67) parts.push(`Heavy onchain sell pressure — ${sells24h.toLocaleString()} sells vs ${buys24h.toLocaleString()} buys.`);
+    else parts.push(`Balanced DEX flow with ${buys24h.toLocaleString()} buys and ${sells24h.toLocaleString()} sells.`);
+  }
 
-    if (jup.liquidity > 0 && jup.liquidity < 50000) {
-      parts.push('Low liquidity — price can swing easily on small trades.');
-    }
+  const liquidity = oc?.totalReserveUsd || jup?.liquidity || 0;
+  if (liquidity > 0 && liquidity < 50000) {
+    parts.push('Low DEX liquidity — price can swing easily on small trades.');
+  }
 
-    if (jup.audit?.topHoldersPercentage > 60) {
-      parts.push(`Top holders own ${jup.audit.topHoldersPercentage.toFixed(0)}% of supply — high concentration risk.`);
-    }
+  const top10Pct = oc?.top10HoldersPct ?? jup?.audit?.topHoldersPercentage ?? null;
+  if (top10Pct != null && top10Pct > 60) {
+    parts.push(`Top 10 holders own ${top10Pct.toFixed(0)}% of supply — high concentration risk.`);
+  }
 
-    if (jup.mintAuthority) {
-      parts.push('Mint authority is active — new tokens can be minted.');
-    }
-
-    if (jup.freezeAuthority) {
-      parts.push('Freeze authority is active — tokens can be frozen.');
-    }
+  const hasMintAuth = oc?.mintAuthority === 'yes' || Boolean(jup?.mintAuthority);
+  const hasFreezeAuth = oc?.freezeAuthority === 'yes' || Boolean(jup?.freezeAuthority);
+  if (oc?.isHoneypot === 'yes') {
+    parts.push('Warning: flagged as a potential honeypot on CoinGecko Onchain.');
+  }
+  if (hasMintAuth) {
+    parts.push('Mint authority is active — new tokens can be minted.');
+  }
+  if (hasFreezeAuth) {
+    parts.push('Freeze authority is active — tokens can be frozen.');
   }
 
   if (parts.length === 0) {
@@ -172,18 +192,41 @@ function TokenDetail({ mint, symbol, change24h, overrideUrl }: { mint: string; s
     return () => { c = true; };
   }, [mint, overrideUrl]);
 
-  const cgId = SYMBOL_TO_CG_ID[symbol];
   const cg = data?.coingecko;
+  const oc = data?.onchain;
   const jup = data?.jupiter;
-  const insight = !loading ? generateInsight(cg, jup, symbol, change24h) : '';
+  const cgId = cg?.id || oc?.coingeckoCoinId || SYMBOL_TO_CG_ID[symbol];
+  const poolAddress = !cgId ? oc?.topPool?.address : undefined;
+  const insight = !loading ? generateInsight(cg, oc, jup, symbol, change24h) : '';
+
+  const liquidity = oc?.totalReserveUsd || jup?.liquidity || 0;
+  const liquiditySource = oc?.totalReserveUsd ? 'CG Onchain' : 'Jupiter';
+  const holderCount = oc?.holdersCount ?? jup?.holderCount ?? 0;
+  const holderSource = oc?.holdersCount != null ? 'CG Onchain' : 'Jupiter';
+  const top10Pct = oc?.top10HoldersPct ?? jup?.audit?.topHoldersPercentage ?? null;
+  const top10Source = oc?.top10HoldersPct != null ? 'CG Onchain' : 'Jupiter';
+  const buys24h = oc?.topPool?.buys24h ?? jup?.stats24h?.buys ?? 0;
+  const sells24h = oc?.topPool?.sells24h ?? jup?.stats24h?.sells ?? 0;
+  const traders24h = oc?.topPool?.uniqueTraders24h ?? jup?.stats24h?.traders ?? 0;
+  const txSource = oc?.topPool ? 'CG Onchain' : 'Jupiter';
+  const mintAuthKnown = (oc && oc.mintAuthority !== 'unknown') || Boolean(jup);
+  const mintAuthActive = oc && oc.mintAuthority !== 'unknown' ? oc.mintAuthority === 'yes' : Boolean(jup?.mintAuthority);
+  const freezeAuthKnown = (oc && oc.freezeAuthority !== 'unknown') || Boolean(jup);
+  const freezeAuthActive = oc && oc.freezeAuthority !== 'unknown' ? oc.freezeAuthority === 'yes' : Boolean(jup?.freezeAuthority);
+  const authSource = oc && oc.mintAuthority !== 'unknown' ? 'CG Onchain' : 'Jupiter';
+  const firstPoolDate = oc?.topPool?.poolCreatedAt || jup?.firstPool;
 
   return (
     <View style={st.detail}>
-      {/* Chart */}
-      {cgId ? (
+      {/* Chart — CoinGecko Market OHLCV OR CoinGecko Onchain Solana DEX Pool OHLCV */}
+      {cgId || poolAddress ? (
         <View style={st.detailSection}>
-          <MiniChart coinGeckoId={cgId} overrideUrl={overrideUrl} />
-          <CoinGeckoAttribution variant="inline" sourceStatus="CoinGecko" />
+          <MiniChart coinGeckoId={cgId} poolAddress={poolAddress} overrideUrl={overrideUrl} />
+          <CoinGeckoAttribution
+            variant="inline"
+            isOnChainData={Boolean(poolAddress)}
+            sourceStatus={poolAddress ? 'CoinGecko Onchain' : 'CoinGecko'}
+          />
         </View>
       ) : null}
 
@@ -194,19 +237,48 @@ function TokenDetail({ mint, symbol, change24h, overrideUrl }: { mint: string; s
         </View>
       ) : (
         <View style={st.insightBox}>
-          <Text style={st.insightTitle}>Market Insight</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+            <Text style={st.insightTitle}>Market & Onchain Insight</Text>
+            {oc ? <CoinGeckoAttribution variant="badge" isOnChainData /> : null}
+          </View>
           <Text style={st.insightText}>{insight}</Text>
         </View>
       )}
 
       {/* Key Metrics */}
-      {!loading && (cg || jup) ? (
+      {!loading && (cg || oc || jup) ? (
         <View style={st.metricsGrid}>
-          {cg?.marketCap ? <Metric label="Market Cap" value={formatCompact(cg.marketCap)} source="CoinGecko" /> : null}
-          {cg?.totalVolume ? <Metric label="24h Volume" value={formatCompact(cg.totalVolume)} source="CoinGecko" /> : null}
-          {jup?.liquidity ? <Metric label="Liquidity" value={formatCompact(jup.liquidity)} source="Jupiter" /> : null}
-          {jup?.holderCount ? <Metric label="Holders" value={jup.holderCount.toLocaleString()} source="Jupiter" /> : null}
-          {cg?.fdv ? <Metric label="FDV" value={formatCompact(cg.fdv)} source="CoinGecko" /> : null}
+          {oc?.gtScore != null ? (
+            <Metric
+              label="GT Security Score"
+              value={`${Math.round(oc.gtScore)}/100`}
+              color={oc.gtScore >= 65 ? Colors.green : oc.gtScore >= 40 ? '#D97706' : Colors.red}
+              source="CG Onchain"
+            />
+          ) : null}
+          {cg?.marketCap || oc?.marketCapUsd ? (
+            <Metric
+              label="Market Cap"
+              value={formatCompact(cg?.marketCap || oc?.marketCapUsd || 0)}
+              source={cg?.marketCap ? 'CoinGecko' : 'CG Onchain'}
+            />
+          ) : null}
+          {cg?.totalVolume || oc?.volume24hUsd ? (
+            <Metric
+              label="24h Volume"
+              value={formatCompact(cg?.totalVolume || oc?.volume24hUsd || 0)}
+              source={cg?.totalVolume ? 'CoinGecko' : 'CG Onchain'}
+            />
+          ) : null}
+          {liquidity > 0 ? <Metric label="DEX Liquidity" value={formatCompact(liquidity)} source={liquiditySource} /> : null}
+          {holderCount > 0 ? <Metric label="Holders" value={holderCount.toLocaleString()} source={holderSource} /> : null}
+          {cg?.fdv || oc?.fdvUsd ? (
+            <Metric
+              label="FDV"
+              value={formatCompact(cg?.fdv || oc?.fdvUsd || 0)}
+              source={cg?.fdv ? 'CoinGecko' : 'CG Onchain'}
+            />
+          ) : null}
           {cg?.marketCapRank ? <Metric label="CG Rank" value={`#${cg.marketCapRank}`} source="CoinGecko" /> : null}
           {cg?.high24h ? <Metric label="24h High" value={`$${cg.high24h < 0.01 ? cg.high24h.toFixed(6) : cg.high24h.toFixed(2)}`} source="CoinGecko" /> : null}
           {cg?.low24h ? <Metric label="24h Low" value={`$${cg.low24h < 0.01 ? cg.low24h.toFixed(6) : cg.low24h.toFixed(2)}`} source="CoinGecko" /> : null}
@@ -214,42 +286,45 @@ function TokenDetail({ mint, symbol, change24h, overrideUrl }: { mint: string; s
           {/* Price changes */}
           {cg?.priceChange7d ? <Metric label="7d Change" value={formatPct(cg.priceChange7d)} color={cg.priceChange7d >= 0 ? Colors.green : Colors.red} source="CoinGecko" /> : null}
           {cg?.priceChange30d ? <Metric label="30d Change" value={formatPct(cg.priceChange30d)} color={cg.priceChange30d >= 0 ? Colors.green : Colors.red} source="CoinGecko" /> : null}
+          {!cg?.priceChange7d && oc?.topPool?.priceChange1h ? (
+            <Metric label="1h DEX Move" value={formatPct(oc.topPool.priceChange1h)} color={oc.topPool.priceChange1h >= 0 ? Colors.green : Colors.red} source="CG Onchain" />
+          ) : null}
 
           {/* ATH */}
           {cg?.ath ? <Metric label="All-Time High" value={`$${cg.ath < 0.01 ? cg.ath.toFixed(6) : cg.ath.toFixed(2)}`} color={Colors.green} source="CoinGecko" /> : null}
 
-          {/* On-chain data */}
-          {jup?.audit?.topHoldersPercentage != null ? (
+          {/* Security & Holders */}
+          {top10Pct != null ? (
             <Metric
-              label="Top Holders"
-              value={`${jup.audit.topHoldersPercentage.toFixed(1)}%`}
-              color={jup.audit.topHoldersPercentage > 50 ? Colors.red : Colors.green}
-              source="Jupiter"
+              label="Top 10 Holders"
+              value={`${top10Pct.toFixed(1)}%`}
+              color={top10Pct > 60 ? Colors.red : top10Pct > 40 ? '#D97706' : Colors.green}
+              source={top10Source}
             />
           ) : null}
-          {jup ? (
+          {mintAuthKnown ? (
             <Metric
               label="Mint Auth."
-              value={jup.mintAuthority ? 'Active' : 'Revoked'}
-              color={jup.mintAuthority ? '#FFA500' : Colors.green}
-              source="Jupiter"
+              value={mintAuthActive ? 'Active' : 'Revoked'}
+              color={mintAuthActive ? '#D97706' : Colors.green}
+              source={authSource}
             />
           ) : null}
-          {jup ? (
+          {freezeAuthKnown ? (
             <Metric
               label="Freeze Auth."
-              value={jup.freezeAuthority ? 'Active' : 'Revoked'}
-              color={jup.freezeAuthority ? Colors.red : Colors.green}
-              source="Jupiter"
+              value={freezeAuthActive ? 'Active' : 'Revoked'}
+              color={freezeAuthActive ? Colors.red : Colors.green}
+              source={authSource}
             />
           ) : null}
 
           {/* Buy/Sell pressure */}
-          {jup?.stats24h && (jup.stats24h.buys > 0 || jup.stats24h.sells > 0) ? (
+          {buys24h > 0 || sells24h > 0 ? (
             <>
-              <Metric label="24h Buys" value={jup.stats24h.buys.toLocaleString()} color={Colors.green} source="Jupiter" />
-              <Metric label="24h Sells" value={jup.stats24h.sells.toLocaleString()} color={Colors.red} source="Jupiter" />
-              {jup.stats24h.traders > 0 ? <Metric label="Traders" value={jup.stats24h.traders.toLocaleString()} source="Jupiter" /> : null}
+              <Metric label="24h Buys" value={buys24h.toLocaleString()} color={Colors.green} source={txSource} />
+              <Metric label="24h Sells" value={sells24h.toLocaleString()} color={Colors.red} source={txSource} />
+              {traders24h > 0 ? <Metric label="24h Traders" value={traders24h.toLocaleString()} source={txSource} /> : null}
             </>
           ) : null}
 
@@ -258,25 +333,30 @@ function TokenDetail({ mint, symbol, change24h, overrideUrl }: { mint: string; s
         </View>
       ) : null}
 
+      {/* Top Pool & Age */}
+      {oc?.topPool?.name || firstPoolDate ? (
+        <Text style={st.poolText}>
+          {oc?.topPool?.name ? `Top pool: ${oc.topPool.name} (${formatCompact(oc.topPool.reserveUsd)} liq)` : ''}
+          {oc?.topPool?.name && firstPoolDate ? ' · ' : ''}
+          {firstPoolDate ? `Created ${new Date(firstPoolDate).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}` : ''}
+        </Text>
+      ) : null}
+
       {/* Tags / Categories */}
       {cg?.categories?.length ? (
         <View style={st.tagsRow}>
+          {oc?.gtVerified ? <View style={[st.tag, { backgroundColor: Colors.emeraldBg }]}><Text style={[st.tagText, { color: Colors.green }]}>GT Verified</Text></View> : null}
           {cg.categories.slice(0, 4).map((c: string) => (
             <View key={c} style={st.tag}><Text style={st.tagText}>{c}</Text></View>
           ))}
         </View>
       ) : jup?.tags?.length ? (
         <View style={st.tagsRow}>
-          {jup.isVerified ? <View style={[st.tag, { backgroundColor: Colors.emeraldBg }]}><Text style={[st.tagText, { color: Colors.green }]}>Verified</Text></View> : null}
+          {oc?.gtVerified || jup.isVerified ? <View style={[st.tag, { backgroundColor: Colors.emeraldBg }]}><Text style={[st.tagText, { color: Colors.green }]}>Verified</Text></View> : null}
           {jup.tags.filter((t: string) => t !== 'verified').slice(0, 3).map((t: string) => (
             <View key={t} style={st.tag}><Text style={st.tagText}>{t}</Text></View>
           ))}
         </View>
-      ) : null}
-
-      {/* Pool age */}
-      {jup?.firstPool ? (
-        <Text style={st.poolText}>First pool: {new Date(jup.firstPool).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}</Text>
       ) : null}
     </View>
   );

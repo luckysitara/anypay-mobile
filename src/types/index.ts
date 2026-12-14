@@ -130,6 +130,8 @@ export interface TokenSearchResult {
   name: string;
   thumb: string;
   market_cap_rank: number | null;
+  mintAddress?: string;
+  isOnchain?: boolean;
 }
 
 export function formatFiatAmount(currency: FiatCurrency, amount: number): string {
