@@ -340,23 +340,31 @@ export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
   const totalUsd = useMemo(() => tokens.reduce((s, t) => s + t.usdBalance, 0), [tokens]);
 
   const displayTokens = useMemo(() => {
+    // Always use customerTokens (latest priced data from wallet balances)
+    // Merge PnL-specific data from portfolioPnl if available
+    const pnlMap = new Map<string, { pnl24hUsd: number; change24hPct: number }>();
     if (portfolioPnl?.tokens?.length) {
-      return portfolioPnl.tokens;
+      for (const pt of portfolioPnl.tokens) {
+        pnlMap.set(pt.mintAddress, { pnl24hUsd: pt.pnl24hUsd, change24hPct: pt.change24hPct });
+      }
     }
     return tokens
       .filter((t) => t.usdBalance > 0 || t.balance > 0)
       .sort((a, b) => b.usdBalance - a.usdBalance)
-      .map((t) => ({
-        symbol: t.symbol,
-        name: t.name,
-        mintAddress: t.mintAddress,
-        logoUri: t.logoUri,
-        balance: t.balance,
-        usdPrice: t.usdPrice,
-        usdBalance: t.usdBalance,
-        change24hPct: t.change24hPct,
-        pnl24hUsd: t.usdBalance * (t.change24hPct / 100),
-      }));
+      .map((t) => {
+        const pnlData = pnlMap.get(t.mintAddress);
+        return {
+          symbol: t.symbol,
+          name: t.name,
+          mintAddress: t.mintAddress,
+          logoUri: t.logoUri,
+          balance: t.balance,
+          usdPrice: t.usdPrice,
+          usdBalance: t.usdBalance,
+          change24hPct: pnlData?.change24hPct ?? t.change24hPct,
+          pnl24hUsd: pnlData?.pnl24hUsd ?? t.usdBalance * (t.change24hPct / 100),
+        };
+      });
   }, [portfolioPnl, tokens]);
 
   const pnlUsd = portfolioPnl?.unrealisedPnl24hUsd ?? displayTokens.reduce((s, t) => s + t.pnl24hUsd, 0);
@@ -395,7 +403,7 @@ export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
         >
           <Text style={s.summaryLabel}>Total Portfolio Value</Text>
           <Text style={s.summaryBalance}>
-            {hideBalances ? '••••••' : `$${(portfolioPnl?.totalPortfolioUsd ?? totalUsd).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+            {hideBalances ? '••••••' : `$${totalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
           </Text>
           <View style={s.pnlRow}>
             <View style={[s.pnlPill, { backgroundColor: isUp ? 'rgba(255,255,255,0.22)' : 'rgba(224,62,69,0.3)' }]}>
