@@ -671,21 +671,27 @@ export async function buildSwapPaymentTx(params: {
   }
 
   const conn = getConnection('mainnet-beta');
-  const recipientPubkey = new PublicKey(params.recipient);
-  const outputMintPubkey = new PublicKey(params.outputMint);
-  const recipientAta = await getAssociatedTokenAddress(outputMintPubkey, recipientPubkey);
-  const recipientAtaInfo = await conn.getAccountInfo(recipientAta, 'confirmed');
+  const isSelfSwap = params.sender.trim() === params.recipient.trim();
 
-  if (!recipientAtaInfo) {
-    throw new Error(
-      'Recipient does not have a destination token account initialized yet for Jupiter direct swap.'
-    );
+  let destinationTokenAccount: string | undefined;
+  if (!isSelfSwap) {
+    const recipientPubkey = new PublicKey(params.recipient);
+    const outputMintPubkey = new PublicKey(params.outputMint);
+    const recipientAta = await getAssociatedTokenAddress(outputMintPubkey, recipientPubkey);
+    const recipientAtaInfo = await conn.getAccountInfo(recipientAta, 'confirmed');
+
+    if (!recipientAtaInfo) {
+      throw new Error(
+        'Recipient does not have a destination token account initialized yet for Jupiter direct swap.'
+      );
+    }
+    destinationTokenAccount = recipientAta.toBase58();
   }
 
   const built = await buildJupiterSwapTx({
     quoteResponse: params.quoteResponse,
     userPublicKey: params.sender,
-    destinationTokenAccount: recipientAta.toBase58(),
+    destinationTokenAccount,
   });
 
   const latest = await conn.getLatestBlockhash('confirmed');

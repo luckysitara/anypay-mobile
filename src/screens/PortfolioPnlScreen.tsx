@@ -8,6 +8,7 @@ import {
   ActivityIndicator,
   RefreshControl,
   Dimensions,
+  Linking,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
@@ -24,7 +25,7 @@ import {
 } from '../components/Icons';
 import { useAppStore } from '../store/useAppStore';
 import { fetchOhlcv, fetchTokenAnalytics, type TokenAnalytics } from '../services/api';
-import { formatTokenQty } from '../types';
+import { formatTokenQty, getExplorerTxUrl } from '../types';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
 const CHART_WIDTH = SCREEN_WIDTH - 64;
@@ -521,6 +522,64 @@ export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
           })}
         </View>
 
+        {/* Recent Onchain DEX Swaps — CoinGecko Onchain Wallet Trades */}
+        {portfolioPnl?.recentTrades && portfolioPnl.recentTrades.length > 0 ? (
+          <>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 2 }}>
+              <Text style={st.sectionTitle}>Recent Onchain Swaps</Text>
+              <CoinGeckoAttribution variant="badge" isOnChainData />
+            </View>
+            <View style={st.holdingsCard}>
+              {portfolioPnl.recentTrades.slice(0, 6).map((tr, i) => {
+                const isBuy = tr.kind === 'buy';
+                return (
+                  <Pressable
+                    key={`${tr.txHash}-${i}`}
+                    onPress={() => {
+                      if (tr.txHash) {
+                        Linking.openURL(getExplorerTxUrl(tr.txHash, settings.cluster)).catch(() => {});
+                      }
+                    }}
+                    style={({ pressed }) => [st.row, i > 0 && st.rowBorder, pressed && { opacity: 0.78 }]}
+                  >
+                    <View
+                      style={[
+                        st.tradeBadge,
+                        { backgroundColor: isBuy ? Colors.emeraldBg : '#FEF2F2' },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          st.tradeBadgeText,
+                          { color: isBuy ? Colors.emeraldDark : Colors.red },
+                        ]}
+                      >
+                        {isBuy ? 'BUY' : 'SELL'}
+                      </Text>
+                    </View>
+                    <View style={st.rowInfo}>
+                      <Text style={st.rowSymbol} numberOfLines={1}>
+                        {tr.fromSymbol} → {tr.toSymbol}
+                      </Text>
+                      <Text style={st.rowBalance}>
+                        {tr.dex} · {tr.timestamp ? new Date(tr.timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : ''}
+                      </Text>
+                    </View>
+                    <View style={st.rowRight}>
+                      <Text style={st.rowUsd}>
+                        {hideBalances ? '••••' : `$${tr.volumeUsd.toFixed(2)}`}
+                      </Text>
+                      <Text style={st.rowBalance}>
+                        {formatTokenQty(tr.toAmount)} {tr.toSymbol}
+                      </Text>
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </>
+        ) : null}
+
         <CoinGeckoAttribution variant="banner" isOnChainData />
         <View style={{ height: 32 }} />
       </ScrollView>
@@ -609,4 +668,12 @@ const st = StyleSheet.create({
 
   // Chart
   chartLabel: { fontFamily: Fonts.mono, fontSize: 10, color: Colors.textMuted },
+  tradeBadge: {
+    width: 44,
+    height: 28,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tradeBadgeText: { fontFamily: Fonts.bold, fontSize: 10 },
 });

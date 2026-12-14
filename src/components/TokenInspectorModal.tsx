@@ -9,6 +9,8 @@ import {
   ScrollView,
   ActivityIndicator,
   Dimensions,
+  Alert,
+  Linking,
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -21,10 +23,19 @@ import {
   fetchTokenAnalytics,
   fetchOhlcv,
   fetchTrendingSolanaPools,
+  fetchSwapQuote,
   type TokenAnalytics,
   type TrendingSolanaPool,
+  type JupiterQuoteResponse,
 } from '../services/api';
-import { isValidSolanaAddress, shortenAddress } from '../services/wallet';
+import {
+  isValidSolanaAddress,
+  shortenAddress,
+  signAndSendSwapPayment,
+} from '../services/wallet';
+import { NATIVE_SOL_MINT } from '../services/solana';
+import { USDC_MINT_BY_CLUSTER, formatTokenQty, getExplorerTxUrl } from '../types';
+import { useAppStore } from '../store/useAppStore';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
 const CHART_WIDTH = SCREEN_WIDTH - 64;
@@ -121,12 +132,27 @@ export function TokenInspectorModal({
   onClose,
   onRequestScan,
 }: Props) {
+  const walletSession = useAppStore((st) => st.walletSession);
+  const settings = useAppStore((st) => st.settings);
+  const isConnecting = useAppStore((st) => st.isConnectingWallet);
+  const connectRealWallet = useAppStore((st) => st.connectRealWallet);
+  const refreshAll = useAppStore((st) => st.refreshAll);
+
   const [mintInput, setMintInput] = useState(initialMint || '');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [analytics, setAnalytics] = useState<TokenAnalytics | null>(null);
   const [candles, setCandles] = useState<number[][]>([]);
   const [trendingPools, setTrendingPools] = useState<TrendingSolanaPool[]>([]);
+
+  // 1-Tap Buy via Wallet state
+  const [buyPayAsset, setBuyPayAsset] = useState<'SOL' | 'USDC'>('USDC');
+  const [buyAmountInput, setBuyAmountInput] = useState('5');
+  const [buyQuote, setBuyQuote] = useState<JupiterQuoteResponse | null>(null);
+  const [quotingBuy, setQuotingBuy] = useState(false);
+  const [buyQuoteErr, setBuyQuoteErr] = useState<string | null>(null);
+  const [buying, setBuying] = useState(false);
+  const [buyTxSig, setBuyTxSig] = useState<string | null>(null);
 
   useEffect(() => {
     if (!visible) return;
@@ -178,6 +204,90 @@ export function TokenInspectorModal({
       runInspect(initialMint);
     }
   }, [visible, initialMint, runInspect]);
+
+  // Live Jupiter ExactIn quote whenever inspected token or buy amount changes
+  useEffect(() => {
+    const targetMint = analytics?.mint;
+    const amt = parseFloat(buyAmountInput);
+    const inputMint =
+      buyPayAsset === 'SOL' ? NATIVE_SOL_MINT : USDC_MINT_BY_CLUSTER['mainnet-beta'];
+    const inputDecimals = buyPayAsset === 'SOL' ? 9 : 6;
+
+    setBuyTxSig(null);
+    if (!targetMint || !Number.isFinite(amt) || amt <= 0 || targetMint === inputMint) {
+      setBuyQuote(null);
+      setBuyQuoteErr(null);
+      return;
+    }
+
+    let cancelled = false;
+    setQuotingBuy(true);
+    setBuyQuoteErr(null);
+    const baseUnits = Math.floor(amt * 10 ** inputDecimals).toString();
+    const timer = setTimeout(() => {
+      fetchSwapQuote(
+        {
+          inputMint,
+          outputMint: targetMint,
+          amountBaseUnits: baseUnits,
+          swapMode: 'ExactIn',
+          slippageBps: 100,
+        },
+        overrideUrl
+      )
+        .then((q) => {
+          if (!cancelled) setBuyQuote(q);
+        })
+        .catch((e: any) => {
+          if (!cancelled) {
+            setBuyQuote(null);
+            setBuyQuoteErr(e?.message || 'No swap route available');
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setQuotingBuy(false);
+        });
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [analytics?.mint, buyPayAsset, buyAmountInput, overrideUrl]);
+
+  const handleBuyToken = async () => {
+    if (!analytics?.mint || !buyQuote || !walletSession.publicKeyBase58) return;
+    if (settings.cluster !== 'mainnet-beta') {
+      Alert.alert('Mainnet Required', 'Switch cluster to Mainnet in Settings to execute Jupiter swaps.');
+      return;
+    }
+
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setBuying(true);
+    try {
+      const res = await signAndSendSwapPayment({
+        cluster: settings.cluster,
+        recipientBase58: walletSession.publicKeyBase58,
+        outputMint: analytics.mint,
+        quoteResponse: buyQuote,
+        authToken: walletSession.authToken,
+        backendBaseUrl: overrideUrl,
+      });
+
+      if (res.success && res.signature) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        setBuyTxSig(res.signature);
+        refreshAll();
+      } else {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        Alert.alert('Swap Failed', res.error || 'Transaction was not completed.');
+      }
+    } catch (e: any) {
+      Alert.alert('Swap Error', e?.message || 'Unexpected error executing swap.');
+    } finally {
+      setBuying(false);
+    }
+  };
 
   const handlePaste = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -357,6 +467,147 @@ export function TokenInspectorModal({
                   ) : null}
                 </View>
                 <Text style={s.verdictBody}>{verdict.summary}</Text>
+              </View>
+
+              {/* 1-Tap Buy via Wallet (Jupiter Swap v1 + MWA) */}
+              <View style={s.buyCard}>
+                <View style={s.cardRowHead}>
+                  <Text style={s.cardHead}>Buy {symbol} via Wallet</Text>
+                  <View style={s.assetToggle}>
+                    {(['USDC', 'SOL'] as const).map((asset) => (
+                      <Pressable
+                        key={asset}
+                        onPress={() => {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                          setBuyPayAsset(asset);
+                          setBuyAmountInput(asset === 'SOL' ? '0.05' : '5');
+                        }}
+                        style={[
+                          s.assetToggleBtn,
+                          buyPayAsset === asset && s.assetToggleBtnActive,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            s.assetToggleText,
+                            buyPayAsset === asset && s.assetToggleTextActive,
+                          ]}
+                        >
+                          {asset}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+
+                <View style={s.buyAmountRow}>
+                  <TextInput
+                    style={s.buyInput}
+                    value={buyAmountInput}
+                    onChangeText={setBuyAmountInput}
+                    keyboardType="decimal-pad"
+                    placeholder="0.00"
+                    placeholderTextColor={Colors.textMuted}
+                  />
+                  <Text style={s.buyUnit}>{buyPayAsset}</Text>
+                </View>
+
+                <View style={s.buyQuickRow}>
+                  {(buyPayAsset === 'SOL' ? ['0.05', '0.1', '0.25'] : ['5', '10', '25']).map(
+                    (preset) => (
+                      <Pressable
+                        key={preset}
+                        onPress={() => {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                          setBuyAmountInput(preset);
+                        }}
+                        style={[
+                          s.buyPresetChip,
+                          buyAmountInput === preset && s.buyPresetChipActive,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            s.buyPresetText,
+                            buyAmountInput === preset && s.buyPresetTextActive,
+                          ]}
+                        >
+                          {buyPayAsset === 'USDC' ? `$${preset}` : `${preset} SOL`}
+                        </Text>
+                      </Pressable>
+                    )
+                  )}
+                </View>
+
+                {quotingBuy ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <ActivityIndicator size="small" color={Colors.emerald} />
+                    <Text style={s.buyQuoteText}>Fetching live Jupiter route...</Text>
+                  </View>
+                ) : buyQuote ? (
+                  <Text style={s.buyQuoteText}>
+                    Est. receive:{' '}
+                    <Text style={{ fontFamily: Fonts.bold, color: Colors.emeraldDark }}>
+                      {formatTokenQty(
+                        Number(buyQuote.outAmount) / 10 ** (oc?.decimals || 6)
+                      )}{' '}
+                      {symbol}
+                    </Text>
+                    {buyQuote.priceImpactPct
+                      ? ` · Impact ${(parseFloat(buyQuote.priceImpactPct) * 100).toFixed(2)}%`
+                      : ''}
+                  </Text>
+                ) : buyQuoteErr ? (
+                  <Text style={[s.buyQuoteText, { color: Colors.red }]}>{buyQuoteErr}</Text>
+                ) : null}
+
+                {buyTxSig ? (
+                  <Pressable
+                    onPress={() =>
+                      Linking.openURL(getExplorerTxUrl(buyTxSig, settings.cluster)).catch(() => {})
+                    }
+                    style={s.buySuccessBox}
+                  >
+                    <Text style={s.buySuccessText}>
+                      Swap confirmed! Tap to view on Solana Explorer ›
+                    </Text>
+                  </Pressable>
+                ) : null}
+
+                {!walletSession.connected ? (
+                  <Pressable
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                      connectRealWallet();
+                    }}
+                    disabled={isConnecting}
+                    style={({ pressed }) => [s.inspectBtn, pressed && { opacity: 0.85 }]}
+                  >
+                    {isConnecting ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <Text style={s.inspectBtnText}>Connect Wallet to Buy {symbol}</Text>
+                    )}
+                  </Pressable>
+                ) : (
+                  <Pressable
+                    onPress={handleBuyToken}
+                    disabled={!buyQuote || buying || quotingBuy}
+                    style={({ pressed }) => [
+                      s.inspectBtn,
+                      (!buyQuote || buying) && { opacity: 0.5 },
+                      pressed && buyQuote && { opacity: 0.85 },
+                    ]}
+                  >
+                    {buying ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <Text style={s.inspectBtnText}>
+                        Buy {symbol} with {buyAmountInput || '0'} {buyPayAsset} (MWA)
+                      </Text>
+                    )}
+                  </Pressable>
+                )}
               </View>
 
               {/* 7d Onchain OHLCV Chart */}
@@ -819,4 +1070,59 @@ const s = StyleSheet.create({
   trendingMeta: { fontFamily: Fonts.regular, fontSize: 11, color: Colors.textMuted, marginTop: 1 },
   trendingPrice: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.textPrimary },
   trendingPct: { fontFamily: Fonts.semiBold, fontSize: 11, marginTop: 1 },
+
+  buyCard: {
+    backgroundColor: Colors.bgCard,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(0, 184, 118, 0.28)',
+    padding: 14,
+    gap: 10,
+    ...Shadows.soft,
+  },
+  assetToggle: {
+    flexDirection: 'row',
+    backgroundColor: Colors.bgCardLight,
+    borderRadius: 10,
+    padding: 2,
+  },
+  assetToggleBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 },
+  assetToggleBtnActive: { backgroundColor: Colors.emerald },
+  assetToggleText: { fontFamily: Fonts.bold, fontSize: 11, color: Colors.textSecondary },
+  assetToggleTextActive: { color: '#FFFFFF' },
+  buyAmountRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: Colors.bgCardLight,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    height: 44,
+  },
+  buyInput: {
+    flex: 1,
+    fontFamily: Fonts.mono,
+    fontSize: 16,
+    color: Colors.textPrimary,
+  },
+  buyUnit: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.textMuted },
+  buyQuickRow: { flexDirection: 'row', gap: 8 },
+  buyPresetChip: {
+    flex: 1,
+    backgroundColor: Colors.bgCardLight,
+    borderRadius: 10,
+    paddingVertical: 7,
+    alignItems: 'center',
+  },
+  buyPresetChipActive: { backgroundColor: Colors.emeraldBg },
+  buyPresetText: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.textSecondary },
+  buyPresetTextActive: { color: Colors.emeraldDark },
+  buyQuoteText: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textSecondary },
+  buySuccessBox: {
+    backgroundColor: '#ECFDF5',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    padding: 10,
+  },
+  buySuccessText: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.emeraldDark },
 });

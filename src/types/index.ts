@@ -128,6 +128,18 @@ export interface TokenPnlEntry {
   sellCount?: number;
 }
 
+export interface WalletTradeEntry {
+  kind: 'buy' | 'sell';
+  dex: string;
+  fromSymbol: string;
+  toSymbol: string;
+  fromAmount: number;
+  toAmount: number;
+  volumeUsd: number;
+  timestamp: string;
+  txHash: string;
+}
+
 export interface PortfolioPnl {
   address: string;
   cluster: Cluster;
@@ -138,6 +150,7 @@ export interface PortfolioPnl {
   allTimeUnrealizedPnlUsd?: number | null;
   pnlSource?: 'coingecko_onchain' | 'coingecko_24h';
   tokens: TokenPnlEntry[];
+  recentTrades?: WalletTradeEntry[];
   updatedAtMillis: number;
 }
 

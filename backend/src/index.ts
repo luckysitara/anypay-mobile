@@ -8,6 +8,7 @@ import {
   getOnchainTokenAnalytics,
   getOnchainPoolOhlcv,
   getTrendingSolanaPools,
+  getOnchainWalletTrades,
 } from './lib/coingecko.js';
 import { getJupiterQuote } from './lib/jupiter.js';
 import {
@@ -772,6 +773,21 @@ setInterval(async () => {
     console.error('[alerts] check failed:', err?.message);
   }
 }, ALERT_CHECK_INTERVAL_MS);
+
+// 20. Wallet Onchain DEX Trades (CoinGecko Onchain Analyst+ API)
+app.get('/api/wallet/trades', async (req, res) => {
+  const address = String(req.query.address || '').trim();
+  if (!address || !isValidAddress(address)) {
+    res.status(400).json({ error: 'Valid Solana wallet address required' });
+    return;
+  }
+  try {
+    const trades = await getOnchainWalletTrades(address);
+    res.json({ address, source: 'coingecko_onchain', trades });
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || 'Failed to fetch wallet trades' });
+  }
+});
 
 // 19. Trending Long-Tail Solana DEX Pools (CoinGecko Onchain API)
 app.get('/api/tokens/trending', async (req, res) => {

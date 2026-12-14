@@ -40,6 +40,7 @@ CoinGecko's **Long Tail Onchain & Market API** (Analyst plan) is at the core of 
 | CoinGecko Endpoint | Where it's used |
 |---|---|
 | `/onchain/wallets/{address}/pnl?networks=solana` | **Realised & Unrealised Wallet PnL** + per-token avg entry/realised stats in Portfolio & PnL |
+| `/onchain/networks/solana/wallets/{address}/trades` | **Recent Onchain DEX Swaps** (DEX, pair, USD size, Explorer link) in Portfolio & PnL |
 | `/onchain/simple/networks/solana/token_price/{mints}` | Live USD prices, 24h %, 24h volume, market cap, and DEX liquidity across **51M+ long-tail Solana tokens** (including `SKR` ticker, unindexed wallet holdings, and onchain alerts) |
 | `/onchain/networks/solana/tokens/{mint}?include=top_pools` | Deepest Solana DEX pool reserve, pool age, 5m/1h/6h/24h volume & buy/sell counts in Portfolio PnL and Scan Before You Buy |
 | `/onchain/networks/solana/tokens/{mint}/info` | **GT Security Score (0–100)**, `gt_verified`, holder count, top-10 concentration, mint/freeze authority, honeypot check, and top-holder alerts |
@@ -100,7 +101,8 @@ anypay-mobile/
 | `GET` | `/api/rates` | Live CoinGecko USDC→fiat rates & token prices (30s cache) |
 | `GET` | `/api/wallet/balances` | SOL + SPL + Token-2022 balances with USD values |
 | `GET` | `/api/wallet/activity` | Recent on-chain signatures |
-| `GET` | `/api/wallet/pnl` | Portfolio PnL with 24h per-token breakdown |
+| `GET` | `/api/wallet/pnl` | Portfolio PnL (Realised + Unrealised + 24h breakdown + Recent Onchain Swaps) |
+| `GET` | `/api/wallet/trades` | Wallet onchain DEX swaps via CoinGecko Onchain Analyst+ API |
 | `POST` | `/api/payments` | Create merchant charge & Solana Pay QR |
 | `GET` | `/api/payments` | List merchant charges |
 | `GET` | `/api/payments/:id` | Check payment confirmation |

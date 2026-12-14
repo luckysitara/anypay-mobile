@@ -1,10 +1,11 @@
-import { getWalletTokenBalances, type Cluster } from './solana.js';
+import { getWalletTokenBalances, KNOWN_MINTS, type Cluster } from './solana.js';
 import {
   getLiveRates,
   getConfig,
   getTokenPricesByContract,
   searchOnchainSolanaTokens,
   getOnchainWalletPnl,
+  getOnchainWalletTrades,
 } from './coingecko.js';
 
 export interface TokenPnlEntry {
@@ -24,6 +25,18 @@ export interface TokenPnlEntry {
   sellCount?: number;
 }
 
+export interface WalletTradeEntry {
+  kind: 'buy' | 'sell';
+  dex: string;
+  fromSymbol: string;
+  toSymbol: string;
+  fromAmount: number;
+  toAmount: number;
+  volumeUsd: number;
+  timestamp: string;
+  txHash: string;
+}
+
 export interface PortfolioPnl {
   address: string;
   cluster: Cluster;
@@ -34,14 +47,16 @@ export interface PortfolioPnl {
   allTimeUnrealizedPnlUsd: number | null;
   pnlSource: 'coingecko_onchain' | 'coingecko_24h';
   tokens: TokenPnlEntry[];
+  recentTrades: WalletTradeEntry[];
   updatedAtMillis: number;
 }
 
 export async function getPortfolioPnl(address: string, cluster: Cluster): Promise<PortfolioPnl> {
-  const [rawTokens, rates, onchainPnl] = await Promise.all([
+  const [rawTokens, rates, onchainPnl, rawTrades] = await Promise.all([
     getWalletTokenBalances(address, cluster),
     getLiveRates().catch(() => null),
     cluster === 'mainnet-beta' ? getOnchainWalletPnl(address).catch(() => null) : Promise.resolve(null),
+    cluster === 'mainnet-beta' ? getOnchainWalletTrades(address).catch(() => []) : Promise.resolve([]),
   ]);
 
   // Fetch CoinGecko contract + Onchain prices for any tokens not in SOLANA_TOKENS
@@ -107,6 +122,34 @@ export async function getPortfolioPnl(address: string, cluster: Cluster): Promis
 
   const pnlPct = totalValueYesterday > 0 ? (totalPnl24h / totalValueYesterday) * 100 : 0;
 
+  // Build quick mint -> symbol lookup to label CoinGecko Onchain wallet trades
+  const symbolByMint = new Map<string, string>();
+  for (const [m, info] of Object.entries(KNOWN_MINTS)) {
+    symbolByMint.set(m, info.symbol);
+  }
+  for (const t of rawTokens) {
+    if (t.mintAddress && t.symbol) symbolByMint.set(t.mintAddress, t.symbol);
+  }
+  if (onchainPnl?.tokenStats) {
+    for (const [m, st] of Object.entries(onchainPnl.tokenStats)) {
+      if (st.symbol && !symbolByMint.has(m)) symbolByMint.set(m, st.symbol);
+    }
+  }
+  const resolveSym = (mint: string) =>
+    symbolByMint.get(mint) || (mint.length > 8 ? `${mint.slice(0, 4)}…${mint.slice(-3)}` : mint);
+
+  const recentTrades: WalletTradeEntry[] = rawTrades.slice(0, 8).map((tr) => ({
+    kind: tr.kind,
+    dex: tr.dex,
+    fromSymbol: resolveSym(tr.fromTokenAddress),
+    toSymbol: resolveSym(tr.toTokenAddress),
+    fromAmount: tr.fromAmount,
+    toAmount: tr.toAmount,
+    volumeUsd: Number(tr.volumeUsd.toFixed(2)),
+    timestamp: tr.timestamp,
+    txHash: tr.txHash,
+  }));
+
   return {
     address,
     cluster,
@@ -119,6 +162,7 @@ export async function getPortfolioPnl(address: string, cluster: Cluster): Promis
     tokens: tokens
       .filter((t) => t.usdBalance > 0.001)
       .sort((a, b) => b.usdBalance - a.usdBalance),
+    recentTrades,
     updatedAtMillis: Date.now(),
   };
 }

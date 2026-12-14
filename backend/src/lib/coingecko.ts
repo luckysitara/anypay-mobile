@@ -595,6 +595,60 @@ export async function getOnchainWalletPnl(
   }
 }
 
+// CoinGecko Onchain Wallet Trades (/onchain/networks/solana/wallets/{address}/trades)
+export interface OnchainWalletTrade {
+  kind: 'buy' | 'sell';
+  dex: string;
+  fromTokenAddress: string;
+  toTokenAddress: string;
+  fromAmount: number;
+  toAmount: number;
+  volumeUsd: number;
+  timestamp: string;
+  txHash: string;
+}
+
+const walletTradesCache = new Map<string, { data: OnchainWalletTrade[]; at: number }>();
+const WALLET_TRADES_TTL = 60_000;
+
+export async function getOnchainWalletTrades(
+  walletAddress: string
+): Promise<OnchainWalletTrade[]> {
+  const cached = walletTradesCache.get(walletAddress);
+  if (cached && Date.now() - cached.at < WALLET_TRADES_TTL) return cached.data;
+
+  const { baseUrl, headers } = getConfig();
+  try {
+    const url = `${baseUrl}/onchain/networks/solana/wallets/${encodeURIComponent(walletAddress)}/trades`;
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return [];
+    const json = (await res.json()) as any;
+    const raw: any[] = json?.data ?? [];
+    const trades: OnchainWalletTrade[] = raw
+      .filter((t) => !t?.attributes?.is_anomalous)
+      .slice(0, 10)
+      .map((t) => {
+        const a = t.attributes ?? {};
+        return {
+          kind: a.kind === 'buy' ? 'buy' : 'sell',
+          dex: String(a.pool_dex ?? 'solana'),
+          fromTokenAddress: String(a.from_token_address ?? ''),
+          toTokenAddress: String(a.to_token_address ?? ''),
+          fromAmount: parseFloat(a.from_token_amount ?? '0') || 0,
+          toAmount: parseFloat(a.to_token_amount ?? '0') || 0,
+          volumeUsd: parseFloat(a.volume_in_usd ?? '0') || 0,
+          timestamp: String(a.block_timestamp ?? ''),
+          txHash: String(a.tx_hash ?? ''),
+        };
+      });
+
+    walletTradesCache.set(walletAddress, { data: trades, at: Date.now() });
+    return trades;
+  } catch {
+    return [];
+  }
+}
+
 // Trending Long-Tail Solana DEX Pools (/onchain/networks/solana/trending_pools)
 export interface TrendingSolanaPool {
   poolAddress: string;
