@@ -258,19 +258,23 @@ export function ChargeScreen() {
     }
   };
 
+  const webCheckoutUrl = activeCharge
+    ? `${api.resolveApiBaseUrl(settings.backendBaseUrl)}/pay/${activeCharge.id}`
+    : '';
+
   const handleCopyLink = async () => {
-    if (!activeSolanaPayUrl) return;
-    await Clipboard.setStringAsync(activeSolanaPayUrl);
+    if (!webCheckoutUrl) return;
+    await Clipboard.setStringAsync(webCheckoutUrl);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 1800);
   };
 
   const handleShare = async () => {
-    if (!activeSolanaPayUrl || !activeCharge) return;
+    if (!activeCharge) return;
     try {
       await Share.share({
-        message: `Pay ${formatFiatAmount(activeCharge.fiatCurrency, activeCharge.fiatAmount)} (${activeCharge.tokenAmount.toFixed(2)} USDC) to ${activeCharge.merchantName}:\n${activeSolanaPayUrl}`,
+        message: `Pay ${formatFiatAmount(activeCharge.fiatCurrency, activeCharge.fiatAmount)} (${activeCharge.tokenAmount.toFixed(2)} USDC) to ${activeCharge.merchantName}:\n${webCheckoutUrl}`,
       });
     } catch {
       // Dismissed

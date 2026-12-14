@@ -886,6 +886,119 @@ app.get('/api/tokens/analytics', async (req, res) => {
   }
 });
 
+// --- Web Checkout Page (shareable merchant payment link) ---
+app.get('/pay/:id', async (req, res) => {
+  const payment = getStoredPayment(req.params.id);
+  if (!payment) {
+    res.status(404).send('<!DOCTYPE html><html><head><title>Not Found</title></head><body style="font-family:system-ui;text-align:center;padding:60px 20px;background:#0a0f14;color:#fff"><h1>Payment Not Found</h1><p>This payment link has expired or does not exist.</p></body></html>');
+    return;
+  }
+
+  const qs = new URLSearchParams({
+    amount: payment.tokenAmount.toFixed(6),
+    'spl-token': payment.mintAddress || USDC_MINT_BY_CLUSTER[payment.cluster],
+    reference: payment.referenceKey,
+    label: payment.merchantName,
+    message: payment.note || `${payment.fiatCurrencySymbol}${payment.fiatAmount} charge`,
+    memo: `anypay:${payment.id}`,
+  });
+  const solanaPayUrl = `solana:${payment.merchantAddress}?${qs.toString()}`;
+  const qrApiUrl = `https://api.qrserver.com/v1/create-qr-code/?size=280x280&data=${encodeURIComponent(solanaPayUrl)}`;
+  const statusClass = payment.status === 'paid' ? 'paid' : payment.status === 'expired' ? 'expired' : 'pending';
+  const statusLabel = payment.status === 'paid' ? 'Paid' : payment.status === 'expired' ? 'Expired' : 'Awaiting Payment';
+
+  res.send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Pay ${payment.fiatCurrencySymbol}${payment.fiatAmount.toLocaleString()} to ${payment.merchantName} — AnyPay</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:system-ui,-apple-system,sans-serif;background:#0a0f14;color:#e8edf2;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:24px 16px}
+.card{background:#141a22;border:1px solid #1e2a36;border-radius:24px;padding:28px 24px;max-width:400px;width:100%;text-align:center}
+.logo{font-size:28px;font-weight:800;background:linear-gradient(135deg,#34d399,#8b5cf6);-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:4px}
+.merchant{font-size:20px;font-weight:700;margin:12px 0 4px}
+.amount-fiat{font-size:36px;font-weight:800;color:#34d399}
+.amount-usdc{font-size:15px;color:#8b9baf;margin:4px 0 16px}
+.note{font-size:14px;color:#8b9baf;margin-bottom:16px;font-style:italic}
+.qr-wrap{background:#fff;border-radius:16px;padding:16px;display:inline-block;margin:16px 0}
+.qr-wrap img{width:280px;height:280px;display:block}
+.status{display:inline-block;padding:6px 16px;border-radius:999px;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;margin:16px 0}
+.pending{background:rgba(251,191,36,.15);color:#fbbf24}
+.paid{background:rgba(52,211,153,.15);color:#34d399}
+.expired{background:rgba(239,68,68,.15);color:#ef4444}
+.pay-btn{display:block;width:100%;padding:16px;border:none;border-radius:14px;background:linear-gradient(135deg,#34d399,#059669);color:#fff;font-size:17px;font-weight:700;cursor:pointer;text-decoration:none;margin-top:12px;transition:opacity .15s}
+.pay-btn:hover{opacity:.88}
+.pay-btn:active{opacity:.75}
+.divider{height:1px;background:#1e2a36;margin:20px 0}
+.footer{font-size:12px;color:#5a6a7a;margin-top:20px}
+.footer a{color:#34d399;text-decoration:none}
+.tx-link{display:block;margin-top:12px;color:#34d399;font-size:14px;text-decoration:none;word-break:break-all}
+.check{font-size:48px;margin:16px 0}
+.expired-msg{font-size:48px;margin:16px 0}
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="logo">AnyPay</div>
+  <div class="merchant">${escHtml(payment.merchantName)}</div>
+  <div class="amount-fiat">${escHtml(payment.fiatCurrencySymbol)}${payment.fiatAmount.toLocaleString()}</div>
+  <div class="amount-usdc">${payment.tokenAmount.toFixed(2)} USDC on Solana</div>
+  ${payment.note ? `<div class="note">${escHtml(payment.note)}</div>` : ''}
+
+  <div id="status-area">
+    ${payment.status === 'paid' ? `
+      <div class="check">&#10003;</div>
+      <span class="status paid">Paid</span>
+      ${payment.txSignature ? `<a class="tx-link" href="https://solscan.io/tx/${payment.txSignature}" target="_blank" rel="noopener">View on Solscan &rarr;</a>` : ''}
+    ` : payment.status === 'expired' ? `
+      <div class="expired-msg">&#9202;</div>
+      <span class="status expired">Expired</span>
+    ` : `
+      <div class="qr-wrap"><img src="${qrApiUrl}" alt="Solana Pay QR Code"/></div>
+      <span class="status pending" id="status-badge">Awaiting Payment</span>
+      <a class="pay-btn" href="${solanaPayUrl}">Open in Wallet</a>
+    `}
+  </div>
+
+  <div class="divider"></div>
+  <div class="footer">
+    Powered by <a href="https://github.com/luckysitara/anypay-mobile">AnyPay</a> &middot; Solana Pay
+  </div>
+</div>
+
+${payment.status === 'pending' || payment.status === 'confirming' ? `
+<script>
+(function poll(){
+  setTimeout(async()=>{
+    try{
+      const r=await fetch('/api/payments/${payment.id}');
+      if(!r.ok){poll();return}
+      const d=await r.json();
+      if(d.payment.status==='paid'){
+        document.getElementById('status-area').innerHTML=
+          '<div class="check">&#10003;</div><span class="status paid">Paid</span>'
+          +(d.payment.txSignature?'<a class="tx-link" href="https://solscan.io/tx/'+d.payment.txSignature+'" target="_blank" rel="noopener">View on Solscan &rarr;</a>':'');
+      }else if(d.payment.status==='expired'){
+        document.getElementById('status-area').innerHTML=
+          '<div class="expired-msg">&#9202;</div><span class="status expired">Expired</span>';
+      }else{
+        poll();
+      }
+    }catch(e){poll()}
+  },3000);
+})();
+</script>
+` : ''}
+</body>
+</html>`);
+});
+
+function escHtml(s: string): string {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`AnyPay mobile backend running on http://0.0.0.0:${PORT}`);
 });
