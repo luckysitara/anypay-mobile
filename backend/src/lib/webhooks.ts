@@ -1,22 +1,64 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import type { StoredPayment } from './payments.js';
 
-function isUnsafeUrl(raw: string): boolean {
+function isPrivateIp(ip: string): boolean {
+  if (net.isIPv4(ip)) {
+    const parts = ip.split('.').map(Number);
+    if (parts[0] === 127) return true;
+    if (parts[0] === 10) return true;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    if (parts[0] === 192 && parts[1] === 168) return true;
+    if (parts[0] === 169 && parts[1] === 254) return true;
+    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
+    if (parts[0] === 0) return true;
+    return false;
+  }
+  if (net.isIPv6(ip)) {
+    const normalized = ip.toLowerCase();
+    if (normalized === '::1' || normalized === '::') return true;
+    if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true;
+    if (normalized.startsWith('fe80')) return true;
+    // ::ffff: mapped IPv4 — extract and check
+    const v4match = normalized.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (v4match) return isPrivateIp(v4match[1]);
+    // hex form of ::ffff:7f00:1 etc
+    if (normalized.startsWith('::ffff:')) {
+      const hex = normalized.slice(7).replace(':', '');
+      const num = parseInt(hex, 16);
+      const a = (num >> 24) & 0xff, b = (num >> 16) & 0xff;
+      return isPrivateIp(`${a}.${b}.${(num >> 8) & 0xff}.${num & 0xff}`);
+    }
+    return false;
+  }
+  return true;
+}
+
+async function isUnsafeUrl(raw: string): Promise<boolean> {
   try {
     const u = new URL(raw);
     if (u.protocol !== 'https:') return true;
     const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
     if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return true;
-    if (/^127\./.test(host) || host === '0.0.0.0') return true;
-    if (/^10\./.test(host)) return true;
-    if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
-    if (/^192\.168\./.test(host)) return true;
-    if (/^169\.254\./.test(host)) return true;
-    if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return true;
-    if (host === '::1' || host.startsWith('::ffff:127.') || host.startsWith('::ffff:10.')) return true;
-    if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80')) return true;
-    if (host.endsWith('.nip.io') || host.endsWith('.sslip.io') || host.endsWith('.xip.io')) return true;
-    if (host === 'metadata.google.internal') return true;
+
+    // Resolve DNS and check all resulting IPs
+    let addresses: string[];
+    if (net.isIP(host)) {
+      addresses = [host];
+    } else {
+      try {
+        const results = await dns.lookup(host, { all: true });
+        addresses = results.map((r) => r.address);
+      } catch {
+        return true;
+      }
+    }
+
+    if (addresses.length === 0) return true;
+    for (const addr of addresses) {
+      if (isPrivateIp(addr)) return true;
+    }
     return false;
   } catch {
     return true;
@@ -26,7 +68,7 @@ function isUnsafeUrl(raw: string): boolean {
 export async function sendMerchantWebhook(payment: StoredPayment): Promise<boolean> {
   const url = payment.webhookUrl?.trim();
   if (!url || !/^https:\/\//i.test(url)) return false;
-  if (isUnsafeUrl(url)) return false;
+  if (await isUnsafeUrl(url)) return false;
 
   const payload = JSON.stringify({
     event: 'payment.confirmed',

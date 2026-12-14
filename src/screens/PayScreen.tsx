@@ -139,6 +139,7 @@ export function PayScreen() {
   const [merchantLabel, setMerchantLabel] = useState('');
   const [amountInput, setAmountInput] = useState('');
   const [memoInput, setMemoInput] = useState('');
+  const [anypayMemo, setAnypayMemo] = useState('');
   const [referenceKey, setReferenceKey] = useState('');
   /** Requested output token mint (set when scanning a Solana Pay spl-token QR) */
   const [requestedMint, setRequestedMint] = useState<string | null>(null);
@@ -293,6 +294,7 @@ export function PayScreen() {
     setMerchantLabel(parsed.label ?? '');
     if (parsed.amount) setAmountInput(parsed.amount);
     if (parsed.message || parsed.memo) setMemoInput(parsed.message || parsed.memo || '');
+    if (parsed.memo && parsed.memo.startsWith('anypay:')) setAnypayMemo(parsed.memo);
     setReferenceKey(parsed.reference ?? '');
     if (parsed.splToken) {
       setRequestedMint(parsed.splToken);
@@ -537,9 +539,9 @@ export function PayScreen() {
 
       if (result.success) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        // Notify backend if this was an AnyPay charge memo (anypay:<id>)
-        if (memoInput.startsWith('anypay:')) {
-          const payId = memoInput.slice(7).trim();
+        // Notify backend if this was an AnyPay charge (anypay:<id> memo from QR)
+        if (anypayMemo.startsWith('anypay:')) {
+          const payId = anypayMemo.slice(7).trim();
           if (payId) {
             confirmPaymentOnBackend(payId, result.signature, settings.backendBaseUrl).catch(() => {});
           }

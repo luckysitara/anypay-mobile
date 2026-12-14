@@ -493,40 +493,63 @@ export async function getWalletActivity(address: string, cluster: Cluster, limit
   }));
 }
 
+const failedSigCache = new Map<string, Set<string>>();
+
 export async function checkReferenceConfirmed(
   referenceKey: string,
   cluster: Cluster,
   expectedRecipient?: string,
   expectedMint?: string,
   expectedAmount?: number,
+  createdAtMillis?: number,
 ) {
   const conn = getConnection(cluster);
-  const sigs = await conn.getSignaturesForAddress(
-    new PublicKey(referenceKey),
-    { limit: 10 },
-    'confirmed'
-  );
-  if (sigs.length === 0) {
-    return { found: false, confirmed: false, signature: null as string | null };
-  }
+  const refPk = new PublicKey(referenceKey);
+  const failedKey = referenceKey;
+  if (!failedSigCache.has(failedKey)) failedSigCache.set(failedKey, new Set());
+  const failedSigs = failedSigCache.get(failedKey)!;
 
-  for (const sig of sigs) {
-    if (sig.err) continue;
-    const confirmed =
-      sig.confirmationStatus === 'confirmed' || sig.confirmationStatus === 'finalized';
-    if (!confirmed) continue;
+  let before: string | undefined;
+  const cutoffSec = createdAtMillis ? Math.floor(createdAtMillis / 1000) - 60 : 0;
+  let anyFound = false;
 
-    if (expectedRecipient && expectedMint && expectedAmount) {
-      const valid = await validateTransferDetails(
-        conn, sig.signature, expectedRecipient, expectedMint, expectedAmount
-      );
-      if (!valid) continue;
+  for (let page = 0; page < 5; page++) {
+    const sigs = await conn.getSignaturesForAddress(
+      refPk,
+      { limit: 20, before },
+      'confirmed'
+    );
+    if (sigs.length === 0) break;
+    anyFound = true;
+
+    for (const sig of sigs) {
+      if (sig.blockTime && cutoffSec && sig.blockTime < cutoffSec) {
+        return { found: anyFound, confirmed: false, signature: null as string | null };
+      }
+      if (sig.err) continue;
+      if (failedSigs.has(sig.signature)) continue;
+
+      const confirmed =
+        sig.confirmationStatus === 'confirmed' || sig.confirmationStatus === 'finalized';
+      if (!confirmed) continue;
+
+      if (expectedRecipient && expectedMint && expectedAmount) {
+        const valid = await validateTransferDetails(
+          conn, sig.signature, expectedRecipient, expectedMint, expectedAmount
+        );
+        if (!valid) {
+          failedSigs.add(sig.signature);
+          continue;
+        }
+      }
+
+      return { found: true, confirmed: true, signature: sig.signature };
     }
 
-    return { found: true, confirmed: true, signature: sig.signature };
+    before = sigs[sigs.length - 1].signature;
   }
 
-  return { found: true, confirmed: false, signature: null as string | null };
+  return { found: anyFound, confirmed: false, signature: null as string | null };
 }
 
 async function validateTransferDetails(

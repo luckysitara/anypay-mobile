@@ -31,6 +31,7 @@ export async function getJupiterQuote(params: {
   amountBaseUnits: string;
   swapMode?: 'ExactIn' | 'ExactOut';
   slippageBps?: number;
+  maxAccounts?: number;
 }): Promise<JupiterQuoteResponse> {
   const qs = new URLSearchParams({
     inputMint: params.inputMint,
@@ -38,6 +39,7 @@ export async function getJupiterQuote(params: {
     amount: params.amountBaseUnits,
     swapMode: params.swapMode ?? 'ExactOut',
     slippageBps: String(params.slippageBps ?? 75),
+    maxAccounts: String(params.maxAccounts ?? 54),
   });
 
   const res = await fetch(`${JUPITER_API_BASE}/quote?${qs.toString()}`, {

@@ -56,7 +56,7 @@ const app = express();
 const PORT = Number(process.env.PORT || 3088);
 const startedAt = Date.now();
 
-app.set('trust proxy', 1);
+app.set('trust proxy', 'loopback');
 app.use(cors());
 app.use(express.json({ limit: '1mb' }));
 
@@ -338,6 +338,7 @@ app.get('/api/payments/:id', async (req, res) => {
         payment.merchantAddress,
         payment.mintAddress || USDC_MINT_BY_CLUSTER[payment.cluster],
         payment.totalUsdcAmount,
+        payment.createdAtMillis,
       );
       if (check.confirmed && check.signature && !isSignatureUsed(check.signature)) {
         const updated = updateStoredPayment(payment.id, {
