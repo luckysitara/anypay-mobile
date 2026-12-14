@@ -387,7 +387,11 @@ export async function getWalletTokenBalances(address: string, cluster: Cluster) 
     });
   }
 
-  for (const t of merged.values()) tokens.push(t);
+  for (const t of merged.values()) {
+    // Filter out NFTs: decimals=0 tokens with balance=1 that aren't known fungible tokens
+    if (t.decimals === 0 && t.balance === 1 && !KNOWN_MINTS[t.mintAddress]) continue;
+    tokens.push(t);
+  }
 
   // Fetch metadata for tokens without logos — Jupiter Tokens API v2 + Helius DAS in parallel
   const needsMeta = tokens.filter((t) => (!t.logoUri || t.name.startsWith('Token ')) && !t.isNative);

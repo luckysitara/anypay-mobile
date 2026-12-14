@@ -23,7 +23,7 @@ import {
   ChevronRightIcon,
 } from '../components/Icons';
 import { useAppStore, getActiveRatePerUsdc } from '../store/useAppStore';
-import { fetchOhlcv } from '../services/api';
+import { fetchOhlcv, fetchTokenAnalytics, type TokenAnalytics } from '../services/api';
 import { formatTokenQty } from '../types';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
@@ -52,20 +52,13 @@ function MiniOhlcvChart({ coinGeckoId, overrideUrl }: { coinGeckoId: string; ove
     );
   }
 
-  if (candles.length < 2) {
-    return (
-      <View style={chartStyles.container}>
-        <Text style={chartStyles.noData}>No OHLCV data available</Text>
-      </View>
-    );
-  }
+  if (candles.length < 2) return null;
 
   const closes = candles.map((c) => c[4]);
   const minVal = Math.min(...closes);
   const maxVal = Math.max(...closes);
   const range = maxVal - minVal || 1;
   const isUp = closes[closes.length - 1] >= closes[0];
-
   const barWidth = Math.max(1, (CHART_WIDTH - 4) / closes.length - 1);
 
   return (
@@ -98,22 +91,171 @@ function MiniOhlcvChart({ coinGeckoId, overrideUrl }: { coinGeckoId: string; ove
 }
 
 const SYMBOL_TO_CG_ID: Record<string, string> = {
-  SOL: 'solana',
-  USDC: 'usd-coin',
-  USDT: 'tether',
-  JUP: 'jupiter-exchange-solana',
-  BONK: 'bonk',
-  WIF: 'dogwifhat',
-  RAY: 'raydium',
-  PYTH: 'pyth-network',
-  RNDR: 'render-token',
-  HNT: 'helium',
-  JITO: 'jito-governance-token',
-  W: 'wormhole',
-  ORCA: 'orca',
-  FIDA: 'bonfida',
-  MNDE: 'marinade',
+  SOL: 'solana', USDC: 'usd-coin', USDT: 'tether',
+  JUP: 'jupiter-exchange-solana', BONK: 'bonk', WIF: 'dogwifhat',
+  RAY: 'raydium', PYTH: 'pyth-network', RNDR: 'render-token',
+  HNT: 'helium', JITO: 'jito-governance-token', W: 'wormhole',
+  ORCA: 'orca', FIDA: 'bonfida', MNDE: 'marinade',
+  BP: 'backpack-token', JitoSOL: 'jito-staked-sol',
 };
+
+function formatCompact(n: number): string {
+  if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `$${(n / 1e6).toFixed(2)}M`;
+  if (n >= 1e3) return `$${(n / 1e3).toFixed(1)}K`;
+  return `$${n.toFixed(0)}`;
+}
+
+function formatPct(n: number): string {
+  return `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
+}
+
+function AnalyticsBadge({ label, value, color }: { label: string; value: string; color?: string }) {
+  return (
+    <View style={s.analyticsBadge}>
+      <Text style={s.analyticsLabel}>{label}</Text>
+      <Text style={[s.analyticsValue, color ? { color } : undefined]}>{value}</Text>
+    </View>
+  );
+}
+
+function SellPressureBar({ buys, sells }: { buys: number; sells: number }) {
+  const total = buys + sells;
+  if (total === 0) return null;
+  const buyPct = (buys / total) * 100;
+  return (
+    <View style={s.pressureWrap}>
+      <View style={s.pressureBar}>
+        <View style={[s.pressureFill, { width: `${buyPct}%` as any, backgroundColor: Colors.green }]} />
+        <View style={[s.pressureFill, { width: `${100 - buyPct}%` as any, backgroundColor: Colors.red }]} />
+      </View>
+      <View style={s.pressureLabels}>
+        <Text style={[s.pressureText, { color: Colors.green }]}>Buys {buys.toLocaleString()}</Text>
+        <Text style={[s.pressureText, { color: Colors.red }]}>Sells {sells.toLocaleString()}</Text>
+      </View>
+    </View>
+  );
+}
+
+function TokenAnalyticsPanel({ mint, overrideUrl }: { mint: string; overrideUrl?: string }) {
+  const [data, setData] = useState<TokenAnalytics | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    fetchTokenAnalytics(mint, overrideUrl)
+      .then((res) => { if (!cancelled) setData(res); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [mint, overrideUrl]);
+
+  if (loading) {
+    return (
+      <View style={s.analyticsLoading}>
+        <ActivityIndicator size="small" color={Colors.emerald} />
+        <Text style={s.analyticsLoadingText}>Loading analytics...</Text>
+      </View>
+    );
+  }
+
+  if (!data) {
+    return (
+      <View style={s.analyticsLoading}>
+        <Text style={s.analyticsLoadingText}>Analytics unavailable for this token</Text>
+      </View>
+    );
+  }
+
+  const h24 = data.stats24h;
+  const sellPressure = h24.sells > 0 && h24.buys > 0
+    ? h24.sells > h24.buys ? 'High' : h24.sells > h24.buys * 0.7 ? 'Moderate' : 'Low'
+    : '—';
+
+  return (
+    <View style={s.analyticsPanel}>
+      {/* Price Action Grid */}
+      <Text style={s.analyticsSectionTitle}>Price Action</Text>
+      <View style={s.analyticsGrid}>
+        <AnalyticsBadge label="5m" value={formatPct(data.stats5m.priceChange)} color={data.stats5m.priceChange >= 0 ? Colors.green : Colors.red} />
+        <AnalyticsBadge label="1h" value={formatPct(data.stats1h.priceChange)} color={data.stats1h.priceChange >= 0 ? Colors.green : Colors.red} />
+        <AnalyticsBadge label="6h" value={formatPct(data.stats6h.priceChange)} color={data.stats6h.priceChange >= 0 ? Colors.green : Colors.red} />
+        <AnalyticsBadge label="24h" value={formatPct(h24.priceChange)} color={h24.priceChange >= 0 ? Colors.green : Colors.red} />
+      </View>
+
+      {/* Market Data */}
+      <Text style={s.analyticsSectionTitle}>Market Data</Text>
+      <View style={s.analyticsGrid}>
+        <AnalyticsBadge label="Liquidity" value={data.liquidity > 0 ? formatCompact(data.liquidity) : '—'} />
+        <AnalyticsBadge label="Market Cap" value={data.mcap > 0 ? formatCompact(data.mcap) : '—'} />
+        <AnalyticsBadge label="FDV" value={data.fdv > 0 ? formatCompact(data.fdv) : '—'} />
+        <AnalyticsBadge label="24h Volume" value={h24.volume > 0 ? formatCompact(h24.volume) : '—'} />
+      </View>
+
+      {/* Holder & Trust */}
+      <Text style={s.analyticsSectionTitle}>Holder & Trust</Text>
+      <View style={s.analyticsGrid}>
+        <AnalyticsBadge label="Holders" value={data.holderCount > 0 ? data.holderCount.toLocaleString() : '—'} />
+        <AnalyticsBadge
+          label="Top Holders"
+          value={data.audit.topHoldersPercentage != null ? `${data.audit.topHoldersPercentage.toFixed(1)}%` : '—'}
+          color={data.audit.topHoldersPercentage != null && data.audit.topHoldersPercentage > 50 ? Colors.red : undefined}
+        />
+        <AnalyticsBadge
+          label="Organic Score"
+          value={data.organicScore > 0 ? `${data.organicScore.toFixed(0)} (${data.organicLabel || '—'})` : '—'}
+          color={data.organicScore >= 70 ? Colors.green : data.organicScore >= 40 ? '#FFA500' : Colors.red}
+        />
+        <AnalyticsBadge label="Dev Mints" value={data.audit.devMints != null ? String(data.audit.devMints) : '—'} />
+      </View>
+
+      {/* Authorities */}
+      <Text style={s.analyticsSectionTitle}>Authorities</Text>
+      <View style={s.analyticsGrid}>
+        <AnalyticsBadge
+          label="Mint Authority"
+          value={data.mintAuthority ? 'Active' : 'Revoked'}
+          color={data.mintAuthority ? '#FFA500' : Colors.green}
+        />
+        <AnalyticsBadge
+          label="Freeze Authority"
+          value={data.freezeAuthority ? 'Active' : 'Revoked'}
+          color={data.freezeAuthority ? Colors.red : Colors.green}
+        />
+      </View>
+
+      {/* Trading Activity (24h) */}
+      <Text style={s.analyticsSectionTitle}>24h Trading Activity</Text>
+      <View style={s.analyticsGrid}>
+        <AnalyticsBadge label="Traders" value={h24.traders > 0 ? h24.traders.toLocaleString() : '—'} />
+        <AnalyticsBadge
+          label="Sell Pressure"
+          value={sellPressure}
+          color={sellPressure === 'High' ? Colors.red : sellPressure === 'Moderate' ? '#FFA500' : Colors.green}
+        />
+      </View>
+      <SellPressureBar buys={h24.buys} sells={h24.sells} />
+
+      {/* Pool Age */}
+      {data.firstPool ? (
+        <View style={s.poolAge}>
+          <Text style={s.analyticsLabel}>First Pool Created</Text>
+          <Text style={s.analyticsValue}>{new Date(data.firstPool).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}</Text>
+        </View>
+      ) : null}
+
+      {/* Tags */}
+      {data.tags.length > 0 ? (
+        <View style={s.tagsRow}>
+          {data.isVerified ? <View style={[s.tag, { backgroundColor: Colors.emeraldBg }]}><Text style={[s.tagText, { color: Colors.green }]}>Verified</Text></View> : null}
+          {data.tags.filter(t => t !== 'verified').slice(0, 4).map((tag) => (
+            <View key={tag} style={s.tag}><Text style={s.tagText}>{tag}</Text></View>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
 
 export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
   const tokens = useAppStore((s) => s.customerTokens);
@@ -163,16 +305,12 @@ export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
 
   return (
     <View style={s.root}>
-      {/* Header */}
       <View style={s.header}>
         <View style={s.headerLeft}>
           <PieChartIcon size={20} color={Colors.emeraldDark} />
           <Text style={s.headerTitle}>Portfolio & PnL</Text>
         </View>
-        <Pressable
-          onPress={onClose}
-          style={({ pressed }) => [s.closeBtn, pressed && { opacity: 0.6 }]}
-        >
+        <Pressable onPress={onClose} style={({ pressed }) => [s.closeBtn, pressed && { opacity: 0.6 }]}>
           <CloseIcon size={18} color={Colors.textSecondary} />
         </Pressable>
       </View>
@@ -215,6 +353,7 @@ export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
               <View style={[s.moverCard, { borderColor: Colors.emeraldBg }]}>
                 <TrendingUpIcon size={14} color={Colors.green} />
                 <Text style={s.moverTitle}>Top Gainer</Text>
+                <TokenBadge symbol={gainers[0].symbol} logoUri={gainers[0].logoUri} size={28} />
                 <Text style={[s.moverSymbol, { color: Colors.green }]}>{gainers[0].symbol}</Text>
                 <Text style={[s.moverPct, { color: Colors.green }]}>+{gainers[0].change24hPct.toFixed(1)}%</Text>
               </View>
@@ -223,6 +362,7 @@ export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
               <View style={[s.moverCard, { borderColor: 'rgba(224,62,69,0.15)' }]}>
                 <TrendingDownIcon size={14} color={Colors.red} />
                 <Text style={s.moverTitle}>Top Loser</Text>
+                <TokenBadge symbol={losers[0].symbol} logoUri={losers[0].logoUri} size={28} />
                 <Text style={[s.moverSymbol, { color: Colors.red }]}>{losers[0].symbol}</Text>
                 <Text style={[s.moverPct, { color: Colors.red }]}>{losers[0].change24hPct.toFixed(1)}%</Text>
               </View>
@@ -233,6 +373,7 @@ export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
         {/* All Holdings */}
         <View style={s.section}>
           <Text style={s.sectionTitle}>Holdings</Text>
+          <Text style={s.sectionSub}>Tap any token for detailed analytics</Text>
           <View style={s.holdingsCard}>
             {displayTokens.map((t, idx) => {
               const up = t.change24hPct >= 0;
@@ -271,18 +412,22 @@ export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
                     </View>
                     <ChevronRightIcon size={14} color={Colors.textMuted} />
                   </Pressable>
-                  {isExpanded && cgId ? (
-                    <View style={s.chartWrap}>
-                      <Text style={s.chartTitle}>7-Day OHLCV — {t.symbol}</Text>
-                      <MiniOhlcvChart coinGeckoId={cgId} overrideUrl={settings.backendBaseUrl} />
-                      <View style={s.chartMeta}>
-                        <Text style={s.chartMetaText}>Price: ${t.usdPrice < 0.01 ? t.usdPrice.toFixed(6) : t.usdPrice.toFixed(2)}</Text>
-                        <CoinGeckoAttribution variant="inline" sourceStatus="CoinGecko" />
-                      </View>
-                    </View>
-                  ) : isExpanded && !cgId ? (
-                    <View style={s.chartWrap}>
-                      <Text style={s.chartNoData}>OHLCV chart not available for {t.symbol}</Text>
+                  {isExpanded ? (
+                    <View style={s.expandedWrap}>
+                      {/* OHLCV Chart */}
+                      {cgId ? (
+                        <View style={s.chartSection}>
+                          <Text style={s.chartTitle}>7-Day Price Chart — {t.symbol}</Text>
+                          <MiniOhlcvChart coinGeckoId={cgId} overrideUrl={settings.backendBaseUrl} />
+                          <View style={s.chartMeta}>
+                            <Text style={s.chartMetaText}>Price: ${t.usdPrice < 0.01 ? t.usdPrice.toFixed(6) : t.usdPrice.toFixed(2)}</Text>
+                            <CoinGeckoAttribution variant="inline" sourceStatus="CoinGecko" />
+                          </View>
+                        </View>
+                      ) : null}
+
+                      {/* Jupiter Analytics */}
+                      <TokenAnalyticsPanel mint={t.mintAddress} overrideUrl={settings.backendBaseUrl} />
                     </View>
                   ) : null}
                 </View>
@@ -291,9 +436,7 @@ export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
           </View>
         </View>
 
-        {/* CoinGecko Attribution */}
         <CoinGeckoAttribution variant="banner" />
-
         <View style={{ height: 32 }} />
       </ScrollView>
     </View>
@@ -301,113 +444,51 @@ export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
 }
 
 const chartStyles = StyleSheet.create({
-  container: {
-    height: CHART_HEIGHT + 24,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  chart: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 1,
-    height: CHART_HEIGHT,
-    width: CHART_WIDTH,
-  },
-  labels: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    width: CHART_WIDTH,
-    marginTop: 4,
-  },
-  label: {
-    fontFamily: Fonts.mono,
-    fontSize: 10,
-    color: Colors.textMuted,
-  },
-  noData: {
-    fontFamily: Fonts.regular,
-    fontSize: 12,
-    color: Colors.textMuted,
-  },
+  container: { height: CHART_HEIGHT + 24, justifyContent: 'center', alignItems: 'center' },
+  chart: { flexDirection: 'row', alignItems: 'flex-end', gap: 1, height: CHART_HEIGHT, width: CHART_WIDTH },
+  labels: { flexDirection: 'row', justifyContent: 'space-between', width: CHART_WIDTH, marginTop: 4 },
+  label: { fontFamily: Fonts.mono, fontSize: 10, color: Colors.textMuted },
 });
 
 const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: Colors.bg },
   header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingTop: 16,
-    paddingBottom: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: Colors.border,
+    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    paddingHorizontal: 20, paddingTop: 16, paddingBottom: 12,
+    borderBottomWidth: 1, borderBottomColor: Colors.border,
   },
   headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   headerTitle: { fontFamily: Fonts.bold, fontSize: 18, color: Colors.textPrimary },
-  closeBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: Colors.bgCardLight,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  closeBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: Colors.bgCardLight, alignItems: 'center', justifyContent: 'center' },
   scroll: { flex: 1 },
   scrollContent: { paddingHorizontal: 16, paddingTop: 16, gap: 16 },
 
-  summaryCard: {
-    borderRadius: 22,
-    padding: 20,
-    gap: 8,
-  },
+  summaryCard: { borderRadius: 22, padding: 20, gap: 8 },
   summaryLabel: { fontFamily: Fonts.semiBold, fontSize: 13, color: 'rgba(255,255,255,0.8)' },
   summaryBalance: { fontFamily: Fonts.extraBold, fontSize: 34, color: '#FFFFFF', letterSpacing: -0.8 },
   pnlRow: { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
-  pnlPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-  },
+  pnlPill: { flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5 },
   pnlPillText: { fontFamily: Fonts.bold, fontSize: 13, color: '#FFFFFF' },
   pnlPeriod: { fontFamily: Fonts.medium, fontSize: 12, color: 'rgba(255,255,255,0.7)' },
 
   moversRow: { flexDirection: 'row', gap: 12 },
   moverCard: {
-    flex: 1,
-    backgroundColor: Colors.bgCard,
-    borderRadius: 16,
-    borderWidth: 1,
-    padding: 14,
-    alignItems: 'center',
-    gap: 4,
-    ...Shadows.soft,
+    flex: 1, backgroundColor: Colors.bgCard, borderRadius: 16, borderWidth: 1,
+    padding: 14, alignItems: 'center', gap: 4, ...Shadows.soft,
   },
   moverTitle: { fontFamily: Fonts.medium, fontSize: 11, color: Colors.textMuted },
   moverSymbol: { fontFamily: Fonts.bold, fontSize: 16 },
   moverPct: { fontFamily: Fonts.bold, fontSize: 14 },
 
-  section: { gap: 10 },
+  section: { gap: 6 },
   sectionTitle: { fontFamily: Fonts.bold, fontSize: 16, color: Colors.textPrimary, paddingHorizontal: 2 },
+  sectionSub: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted, paddingHorizontal: 2 },
 
   holdingsCard: {
-    backgroundColor: Colors.bgCard,
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    overflow: 'hidden',
-    ...Shadows.soft,
+    backgroundColor: Colors.bgCard, borderRadius: 20, borderWidth: 1,
+    borderColor: Colors.border, overflow: 'hidden', ...Shadows.soft,
   },
-  holdingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 13,
-  },
+  holdingRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 13 },
   rowBorder: { borderTopWidth: 1, borderTopColor: Colors.border },
   holdingInfo: { flex: 1, gap: 2 },
   holdingSymbol: { fontFamily: Fonts.bold, fontSize: 15, color: Colors.textPrimary },
@@ -418,20 +499,41 @@ const s = StyleSheet.create({
   holdingPnl: { fontFamily: Fonts.semiBold, fontSize: 12 },
   holdingPnlUsd: { fontFamily: Fonts.regular, fontSize: 11 },
 
-  chartWrap: {
-    paddingHorizontal: 14,
-    paddingBottom: 14,
-    gap: 6,
-    borderTopWidth: 1,
-    borderTopColor: Colors.border,
+  expandedWrap: {
+    borderTopWidth: 1, borderTopColor: Colors.border,
     backgroundColor: Colors.bgCardLight,
   },
-  chartTitle: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.textSecondary, paddingTop: 10 },
-  chartMeta: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
+  chartSection: { paddingHorizontal: 14, paddingTop: 10, gap: 6 },
+  chartTitle: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.textSecondary },
+  chartMeta: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   chartMetaText: { fontFamily: Fonts.mono, fontSize: 11, color: Colors.textMuted },
-  chartNoData: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted, paddingVertical: 16, textAlign: 'center' },
+
+  // Analytics Panel
+  analyticsPanel: { paddingHorizontal: 14, paddingVertical: 12, gap: 10 },
+  analyticsSectionTitle: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.textPrimary, marginTop: 4 },
+  analyticsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  analyticsBadge: {
+    backgroundColor: Colors.bg, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7,
+    minWidth: (SCREEN_WIDTH - 80) / 2 - 4, gap: 2,
+  },
+  analyticsLabel: { fontFamily: Fonts.medium, fontSize: 10, color: Colors.textMuted },
+  analyticsValue: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.textPrimary },
+  analyticsLoading: { padding: 20, alignItems: 'center', gap: 8 },
+  analyticsLoadingText: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted },
+
+  // Sell pressure bar
+  pressureWrap: { gap: 4 },
+  pressureBar: { flexDirection: 'row', height: 6, borderRadius: 3, overflow: 'hidden', backgroundColor: Colors.border },
+  pressureFill: { height: 6 },
+  pressureLabels: { flexDirection: 'row', justifyContent: 'space-between' },
+  pressureText: { fontFamily: Fonts.medium, fontSize: 10 },
+
+  poolAge: {
+    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    backgroundColor: Colors.bg, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7,
+  },
+
+  tagsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 },
+  tag: { backgroundColor: Colors.bg, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
+  tagText: { fontFamily: Fonts.medium, fontSize: 10, color: Colors.textMuted },
 });

@@ -408,6 +408,52 @@ export async function searchTokens(
   }
 }
 
+// --- Token Analytics (Jupiter) ---
+
+export interface TokenAnalytics {
+  mint: string;
+  symbol: string;
+  name: string;
+  icon: string;
+  decimals: number;
+  usdPrice: number;
+  mcap: number;
+  fdv: number;
+  liquidity: number;
+  holderCount: number;
+  isVerified: boolean;
+  tags: string[];
+  tokenProgram: string;
+  mintAuthority: string | null;
+  freezeAuthority: string | null;
+  organicScore: number;
+  organicLabel: string;
+  firstPool: string | null;
+  createdAt: string | null;
+  audit: {
+    topHoldersPercentage: number | null;
+    devMints: number | null;
+  };
+  stats5m: { priceChange: number; volume: number; buys: number; sells: number; traders: number };
+  stats1h: { priceChange: number; volume: number; buys: number; sells: number; traders: number };
+  stats6h: { priceChange: number; volume: number; buys: number; sells: number; traders: number };
+  stats24h: { priceChange: number; volume: number; buys: number; sells: number; traders: number };
+}
+
+export async function fetchTokenAnalytics(
+  mint: string,
+  overrideUrl?: string
+): Promise<TokenAnalytics | null> {
+  try {
+    const res = await client(overrideUrl).get('/api/tokens/analytics', {
+      params: { mint },
+    });
+    return res.data;
+  } catch {
+    return null;
+  }
+}
+
 // --- Price Alerts ---
 
 export async function createAlertOnBackend(

@@ -724,6 +724,94 @@ setInterval(async () => {
   }
 }, ALERT_CHECK_INTERVAL_MS);
 
+// 18. Detailed token analytics from Jupiter (liquidity, holders, authorities, etc.)
+app.get('/api/tokens/analytics', async (req, res) => {
+  const mint = String(req.query.mint || '').trim();
+  if (!mint) {
+    res.status(400).json({ error: 'mint query parameter is required' });
+    return;
+  }
+  if (!checkRateLimit(`analytics:${mint}`, 30, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
+
+  try {
+    const jupRes = await fetch(
+      `https://api.jup.ag/tokens/v2/search?query=${encodeURIComponent(mint)}`,
+      { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(8000) }
+    );
+    if (!jupRes.ok) {
+      res.status(502).json({ error: 'Jupiter API unavailable' });
+      return;
+    }
+    const list = (await jupRes.json()) as any[];
+    const token = list.find((t: any) => t?.id === mint);
+    if (!token) {
+      res.status(404).json({ error: 'Token not found on Jupiter' });
+      return;
+    }
+
+    const analytics = {
+      mint: token.id,
+      symbol: token.symbol ?? '',
+      name: token.name ?? '',
+      icon: token.icon ?? '',
+      decimals: token.decimals ?? 0,
+      usdPrice: token.usdPrice ?? 0,
+      mcap: token.mcap ?? 0,
+      fdv: token.fdv ?? 0,
+      liquidity: token.liquidity ?? 0,
+      holderCount: token.holderCount ?? 0,
+      isVerified: Boolean(token.isVerified),
+      tags: token.tags ?? [],
+      tokenProgram: token.tokenProgram ?? '',
+      mintAuthority: token.mintAuthority ?? null,
+      freezeAuthority: token.freezeAuthority ?? null,
+      organicScore: token.organicScore ?? 0,
+      organicLabel: token.organicScoreLabel ?? '',
+      firstPool: token.firstPool ?? null,
+      createdAt: token.createdAt ?? null,
+      audit: {
+        topHoldersPercentage: token.audit?.topHoldersPercentage ?? null,
+        devMints: token.audit?.devMints ?? null,
+      },
+      stats5m: {
+        priceChange: token.stats5m?.priceChange ?? 0,
+        volume: token.stats5m?.volume ?? 0,
+        buys: token.stats5m?.buys ?? 0,
+        sells: token.stats5m?.sells ?? 0,
+        traders: token.stats5m?.traders ?? 0,
+      },
+      stats1h: {
+        priceChange: token.stats1h?.priceChange ?? 0,
+        volume: token.stats1h?.volume ?? 0,
+        buys: token.stats1h?.buys ?? 0,
+        sells: token.stats1h?.sells ?? 0,
+        traders: token.stats1h?.traders ?? 0,
+      },
+      stats6h: {
+        priceChange: token.stats6h?.priceChange ?? 0,
+        volume: token.stats6h?.volume ?? 0,
+        buys: token.stats6h?.buys ?? 0,
+        sells: token.stats6h?.sells ?? 0,
+        traders: token.stats6h?.traders ?? 0,
+      },
+      stats24h: {
+        priceChange: token.stats24h?.priceChange ?? 0,
+        volume: token.stats24h?.volume ?? 0,
+        buys: token.stats24h?.buys ?? 0,
+        sells: token.stats24h?.sells ?? 0,
+        traders: token.stats24h?.traders ?? 0,
+      },
+    };
+
+    res.json(analytics);
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || 'Failed to fetch token analytics' });
+  }
+});
+
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`AnyPay mobile backend running on http://0.0.0.0:${PORT}`);
 });
