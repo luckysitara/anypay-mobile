@@ -146,7 +146,7 @@ export async function getWalletTokenBalances(address: string, cluster: Cluster) 
       logoUri: solMeta.logoUri,
       decimals: 9,
       isNative: true,
-      balance: lamports / 1e9,
+      balance: Number(lamports) / 1e9,
       safetyStatus: 'verified_safe',
       safetySummary: 'Native SOL',
       isSeekerGenesisToken: false,

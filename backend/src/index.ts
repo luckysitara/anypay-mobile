@@ -72,7 +72,7 @@ app.get('/api/health', async (_req, res) => {
       status: 'ok',
       uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
       rpcLatency: Date.now() - t0,
-      slot,
+      slot: Number(slot),
       payments: counts,
       alerts: getAlertCounts(),
       koraFeeTokens: Object.keys(KORA_FEE_TOKENS),
