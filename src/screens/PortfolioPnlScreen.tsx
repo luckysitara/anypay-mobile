@@ -22,69 +22,54 @@ import {
   CloseIcon,
   ChevronRightIcon,
 } from '../components/Icons';
-import { useAppStore, getActiveRatePerUsdc } from '../store/useAppStore';
-import { fetchOhlcv, fetchTokenAnalytics, type TokenAnalytics, type CoinGeckoDetail, type JupiterOnChain } from '../services/api';
+import { useAppStore } from '../store/useAppStore';
+import { fetchOhlcv, fetchTokenAnalytics, type TokenAnalytics } from '../services/api';
 import { formatTokenQty } from '../types';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
 const CHART_WIDTH = SCREEN_WIDTH - 64;
-const CHART_HEIGHT = 120;
+const CHART_HEIGHT = 100;
 
-function MiniOhlcvChart({ coinGeckoId, overrideUrl }: { coinGeckoId: string; overrideUrl?: string }) {
+// --- OHLCV Chart ---
+function MiniChart({ coinGeckoId, overrideUrl }: { coinGeckoId: string; overrideUrl?: string }) {
   const [candles, setCandles] = useState<number[][]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    let cancelled = false;
+    let c = false;
     setLoading(true);
     fetchOhlcv(coinGeckoId, 7, overrideUrl)
-      .then((data) => { if (!cancelled) setCandles(data); })
+      .then((d) => { if (!c) setCandles(d); })
       .catch(() => {})
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
+      .finally(() => { if (!c) setLoading(false); });
+    return () => { c = true; };
   }, [coinGeckoId, overrideUrl]);
 
-  if (loading) {
-    return (
-      <View style={chartStyles.container}>
-        <ActivityIndicator size="small" color={Colors.emerald} />
-      </View>
-    );
-  }
-
+  if (loading) return <ActivityIndicator size="small" color={Colors.emerald} style={{ padding: 20 }} />;
   if (candles.length < 2) return null;
 
   const closes = candles.map((c) => c[4]);
-  const minVal = Math.min(...closes);
-  const maxVal = Math.max(...closes);
-  const range = maxVal - minVal || 1;
-  const isUp = closes[closes.length - 1] >= closes[0];
-  const barWidth = Math.max(1, (CHART_WIDTH - 4) / closes.length - 1);
+  const min = Math.min(...closes);
+  const max = Math.max(...closes);
+  const range = max - min || 1;
+  const up = closes[closes.length - 1] >= closes[0];
+  const bw = Math.max(1, (CHART_WIDTH - 4) / closes.length - 1);
 
   return (
-    <View style={chartStyles.container}>
-      <View style={chartStyles.chart}>
-        {closes.map((val, i) => {
-          const h = ((val - minVal) / range) * (CHART_HEIGHT - 8) + 4;
-          return (
-            <View
-              key={i}
-              style={{
-                width: barWidth,
-                height: h,
-                backgroundColor: isUp ? Colors.emerald : Colors.red,
-                borderRadius: 1,
-                opacity: 0.7 + (i / closes.length) * 0.3,
-                alignSelf: 'flex-end',
-              }}
-            />
-          );
-        })}
+    <View>
+      <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 1, height: CHART_HEIGHT }}>
+        {closes.map((v, i) => (
+          <View key={i} style={{
+            width: bw, height: ((v - min) / range) * (CHART_HEIGHT - 8) + 4,
+            backgroundColor: up ? Colors.emerald : Colors.red,
+            borderRadius: 1, opacity: 0.65 + (i / closes.length) * 0.35, alignSelf: 'flex-end',
+          }} />
+        ))}
       </View>
-      <View style={chartStyles.labels}>
-        <Text style={chartStyles.label}>${minVal < 0.01 ? minVal.toFixed(6) : minVal.toFixed(2)}</Text>
-        <Text style={chartStyles.label}>7 days</Text>
-        <Text style={chartStyles.label}>${maxVal < 0.01 ? maxVal.toFixed(6) : maxVal.toFixed(2)}</Text>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
+        <Text style={st.chartLabel}>${min < 0.01 ? min.toFixed(6) : min.toFixed(2)}</Text>
+        <Text style={st.chartLabel}>7d</Text>
+        <Text style={st.chartLabel}>${max < 0.01 ? max.toFixed(6) : max.toFixed(2)}</Text>
       </View>
     </View>
   );
@@ -103,223 +88,211 @@ function formatCompact(n: number): string {
   if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
   if (n >= 1e6) return `$${(n / 1e6).toFixed(2)}M`;
   if (n >= 1e3) return `$${(n / 1e3).toFixed(1)}K`;
-  return `$${n.toFixed(0)}`;
+  if (n > 0) return `$${n.toFixed(0)}`;
+  return '—';
 }
 
 function formatPct(n: number): string {
   return `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
 }
 
-function AnalyticsBadge({ label, value, color }: { label: string; value: string; color?: string }) {
-  return (
-    <View style={s.analyticsBadge}>
-      <Text style={s.analyticsLabel}>{label}</Text>
-      <Text style={[s.analyticsValue, color ? { color } : undefined]}>{value}</Text>
-    </View>
-  );
+function generateInsight(cg: any, jup: any, symbol: string, change24h: number): string {
+  const parts: string[] = [];
+
+  if (cg) {
+    if (Math.abs(change24h) < 0.5) {
+      parts.push(`${symbol} has been trading sideways over the past 24h with minimal price movement.`);
+    } else if (change24h > 0) {
+      parts.push(`${symbol} is up ${change24h.toFixed(1)}% in the last 24 hours.`);
+    } else {
+      parts.push(`${symbol} has dropped ${Math.abs(change24h).toFixed(1)}% in the last 24 hours.`);
+    }
+
+    if (cg.totalVolume > 0) {
+      parts.push(`24h trading volume is ${formatCompact(cg.totalVolume)}.`);
+    }
+
+    if (cg.priceChange7d && Math.abs(cg.priceChange7d) > 1) {
+      const dir7d = cg.priceChange7d > 0 ? 'up' : 'down';
+      parts.push(`Over 7 days, ${dir7d} ${Math.abs(cg.priceChange7d).toFixed(1)}%.`);
+    }
+
+    if (cg.ath > 0 && cg.currentPrice > 0) {
+      const fromAth = ((cg.currentPrice - cg.ath) / cg.ath) * 100;
+      if (fromAth < -50) {
+        parts.push(`Currently ${Math.abs(fromAth).toFixed(0)}% below its all-time high of $${cg.ath < 0.01 ? cg.ath.toFixed(6) : cg.ath.toFixed(2)}.`);
+      }
+    }
+  }
+
+  if (jup) {
+    const h24 = jup.stats24h;
+    if (h24 && h24.buys > 0 && h24.sells > 0) {
+      const ratio = h24.buys / h24.sells;
+      if (ratio > 1.5) parts.push(`Strong buy pressure — ${h24.buys.toLocaleString()} buys vs ${h24.sells.toLocaleString()} sells.`);
+      else if (ratio < 0.67) parts.push(`Heavy sell pressure — ${h24.sells.toLocaleString()} sells vs ${h24.buys.toLocaleString()} buys.`);
+      else parts.push(`Balanced trading with ${h24.buys.toLocaleString()} buys and ${h24.sells.toLocaleString()} sells.`);
+    }
+
+    if (jup.liquidity > 0 && jup.liquidity < 50000) {
+      parts.push('Low liquidity — price can swing easily on small trades.');
+    }
+
+    if (jup.audit?.topHoldersPercentage > 60) {
+      parts.push(`Top holders own ${jup.audit.topHoldersPercentage.toFixed(0)}% of supply — high concentration risk.`);
+    }
+
+    if (jup.mintAuthority) {
+      parts.push('Mint authority is active — new tokens can be minted.');
+    }
+
+    if (jup.freezeAuthority) {
+      parts.push('Freeze authority is active — tokens can be frozen.');
+    }
+  }
+
+  if (parts.length === 0) {
+    return `Limited data available for ${symbol}. This token may be new or have low trading activity.`;
+  }
+
+  return parts.join(' ');
 }
 
-function SellPressureBar({ buys, sells }: { buys: number; sells: number }) {
-  const total = buys + sells;
-  if (total === 0) return null;
-  const buyPct = (buys / total) * 100;
-  return (
-    <View style={s.pressureWrap}>
-      <View style={s.pressureBar}>
-        <View style={[s.pressureFill, { width: `${buyPct}%` as any, backgroundColor: Colors.green }]} />
-        <View style={[s.pressureFill, { width: `${100 - buyPct}%` as any, backgroundColor: Colors.red }]} />
-      </View>
-      <View style={s.pressureLabels}>
-        <Text style={[s.pressureText, { color: Colors.green }]}>Buys {buys.toLocaleString()}</Text>
-        <Text style={[s.pressureText, { color: Colors.red }]}>Sells {sells.toLocaleString()}</Text>
-      </View>
-    </View>
-  );
-}
-
-function TokenAnalyticsPanel({ mint, overrideUrl }: { mint: string; overrideUrl?: string }) {
+// --- Token Detail Panel ---
+function TokenDetail({ mint, symbol, change24h, overrideUrl }: { mint: string; symbol: string; change24h: number; overrideUrl?: string }) {
   const [data, setData] = useState<TokenAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    let cancelled = false;
+    let c = false;
     setLoading(true);
     fetchTokenAnalytics(mint, overrideUrl)
-      .then((res) => { if (!cancelled) setData(res); })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
+      .then((r) => { if (!c) setData(r); })
+      .finally(() => { if (!c) setLoading(false); });
+    return () => { c = true; };
   }, [mint, overrideUrl]);
 
-  if (loading) {
-    return (
-      <View style={s.analyticsLoading}>
-        <ActivityIndicator size="small" color={Colors.emerald} />
-        <Text style={s.analyticsLoadingText}>Loading analytics...</Text>
-      </View>
-    );
-  }
-
-  if (!data || (!data.coingecko && !data.jupiter)) {
-    return (
-      <View style={s.analyticsLoading}>
-        <Text style={s.analyticsLoadingText}>Analytics unavailable for this token</Text>
-      </View>
-    );
-  }
-
-  const cg = data.coingecko;
-  const jup = data.jupiter;
-  const h24 = jup?.stats24h;
-  const sellPressure = h24 && h24.sells > 0 && h24.buys > 0
-    ? h24.sells > h24.buys ? 'High' : h24.sells > h24.buys * 0.7 ? 'Moderate' : 'Low'
-    : null;
+  const cgId = SYMBOL_TO_CG_ID[symbol];
+  const cg = data?.coingecko;
+  const jup = data?.jupiter;
+  const insight = !loading ? generateInsight(cg, jup, symbol, change24h) : '';
 
   return (
-    <View style={s.analyticsPanel}>
-      {/* CoinGecko Market Data (primary) */}
-      {cg ? (
-        <>
-          <View style={s.analyticsSectionHeader}>
-            <Text style={s.analyticsSectionTitle}>Market Data</Text>
-            <CoinGeckoAttribution variant="inline" sourceStatus="CoinGecko" />
-          </View>
-          <View style={s.analyticsGrid}>
-            <AnalyticsBadge label="Market Cap" value={cg.marketCap > 0 ? formatCompact(cg.marketCap) : '—'} />
-            <AnalyticsBadge label="FDV" value={cg.fdv > 0 ? formatCompact(cg.fdv) : '—'} />
-            <AnalyticsBadge label="24h Volume" value={cg.totalVolume > 0 ? formatCompact(cg.totalVolume) : '—'} />
-            {cg.marketCapRank ? <AnalyticsBadge label="CG Rank" value={`#${cg.marketCapRank}`} /> : null}
-          </View>
-
-          {/* Price Changes from CoinGecko */}
-          <Text style={s.analyticsSectionTitle}>Price Changes</Text>
-          <View style={s.analyticsGrid}>
-            <AnalyticsBadge label="1h" value={formatPct(cg.priceChange1h)} color={cg.priceChange1h >= 0 ? Colors.green : Colors.red} />
-            <AnalyticsBadge label="24h" value={formatPct(cg.priceChange24h)} color={cg.priceChange24h >= 0 ? Colors.green : Colors.red} />
-            <AnalyticsBadge label="7d" value={formatPct(cg.priceChange7d)} color={cg.priceChange7d >= 0 ? Colors.green : Colors.red} />
-            <AnalyticsBadge label="30d" value={formatPct(cg.priceChange30d)} color={cg.priceChange30d >= 0 ? Colors.green : Colors.red} />
-          </View>
-
-          {/* ATH / ATL */}
-          <Text style={s.analyticsSectionTitle}>All-Time High / Low</Text>
-          <View style={s.analyticsGrid}>
-            <AnalyticsBadge label="ATH" value={cg.ath > 0 ? `$${cg.ath < 0.01 ? cg.ath.toFixed(6) : cg.ath.toFixed(2)}` : '—'} color={Colors.green} />
-            <AnalyticsBadge label="ATL" value={cg.atl > 0 ? `$${cg.atl < 0.01 ? cg.atl.toFixed(6) : cg.atl.toFixed(2)}` : '—'} color={Colors.red} />
-            <AnalyticsBadge label="24h High" value={cg.high24h > 0 ? `$${cg.high24h < 0.01 ? cg.high24h.toFixed(6) : cg.high24h.toFixed(2)}` : '—'} />
-            <AnalyticsBadge label="24h Low" value={cg.low24h > 0 ? `$${cg.low24h < 0.01 ? cg.low24h.toFixed(6) : cg.low24h.toFixed(2)}` : '—'} />
-          </View>
-
-          {/* Supply */}
-          <Text style={s.analyticsSectionTitle}>Supply</Text>
-          <View style={s.analyticsGrid}>
-            <AnalyticsBadge label="Circulating" value={cg.circulatingSupply > 0 ? formatCompact(cg.circulatingSupply).replace('$', '') : '—'} />
-            <AnalyticsBadge label="Total" value={cg.totalSupply ? formatCompact(cg.totalSupply).replace('$', '') : '—'} />
-            <AnalyticsBadge label="Max" value={cg.maxSupply ? formatCompact(cg.maxSupply).replace('$', '') : '∞'} />
-          </View>
-
-          {/* Community Sentiment */}
-          {cg.sentimentUp > 0 || cg.sentimentDown > 0 ? (
-            <>
-              <Text style={s.analyticsSectionTitle}>Community Sentiment</Text>
-              <SellPressureBar buys={Math.round(cg.sentimentUp)} sells={Math.round(cg.sentimentDown)} />
-              {cg.watchlistUsers > 0 ? (
-                <Text style={s.watchlistText}>{cg.watchlistUsers.toLocaleString()} watchlist users on CoinGecko</Text>
-              ) : null}
-            </>
-          ) : null}
-
-          {/* Categories */}
-          {cg.categories.length > 0 ? (
-            <View style={s.tagsRow}>
-              {cg.categories.slice(0, 5).map((cat) => (
-                <View key={cat} style={s.tag}><Text style={s.tagText}>{cat}</Text></View>
-              ))}
-            </View>
-          ) : null}
-        </>
+    <View style={st.detail}>
+      {/* Chart */}
+      {cgId ? (
+        <View style={st.detailSection}>
+          <MiniChart coinGeckoId={cgId} overrideUrl={overrideUrl} />
+          <CoinGeckoAttribution variant="inline" sourceStatus="CoinGecko" />
+        </View>
       ) : null}
 
-      {/* Jupiter On-Chain Data (Solana supplement) */}
-      {jup ? (
-        <>
-          <View style={[s.analyticsSectionHeader, { marginTop: cg ? 8 : 0 }]}>
-            <Text style={s.analyticsSectionTitle}>On-Chain Data</Text>
-            <Text style={s.sourceLabel}>Jupiter</Text>
-          </View>
+      {/* Market Insight */}
+      {loading ? (
+        <View style={st.insightBox}>
+          <ActivityIndicator size="small" color={Colors.emerald} />
+        </View>
+      ) : (
+        <View style={st.insightBox}>
+          <Text style={st.insightTitle}>Market Insight</Text>
+          <Text style={st.insightText}>{insight}</Text>
+        </View>
+      )}
 
-          {/* Liquidity & Holders */}
-          <View style={s.analyticsGrid}>
-            <AnalyticsBadge label="Liquidity" value={jup.liquidity > 0 ? formatCompact(jup.liquidity) : '—'} />
-            <AnalyticsBadge label="Holders" value={jup.holderCount > 0 ? jup.holderCount.toLocaleString() : '—'} />
-            <AnalyticsBadge
+      {/* Key Metrics */}
+      {!loading && (cg || jup) ? (
+        <View style={st.metricsGrid}>
+          {cg?.marketCap ? <Metric label="Market Cap" value={formatCompact(cg.marketCap)} source="CoinGecko" /> : null}
+          {cg?.totalVolume ? <Metric label="24h Volume" value={formatCompact(cg.totalVolume)} source="CoinGecko" /> : null}
+          {jup?.liquidity ? <Metric label="Liquidity" value={formatCompact(jup.liquidity)} source="Jupiter" /> : null}
+          {jup?.holderCount ? <Metric label="Holders" value={jup.holderCount.toLocaleString()} source="Jupiter" /> : null}
+          {cg?.fdv ? <Metric label="FDV" value={formatCompact(cg.fdv)} source="CoinGecko" /> : null}
+          {cg?.marketCapRank ? <Metric label="CG Rank" value={`#${cg.marketCapRank}`} source="CoinGecko" /> : null}
+          {cg?.high24h ? <Metric label="24h High" value={`$${cg.high24h < 0.01 ? cg.high24h.toFixed(6) : cg.high24h.toFixed(2)}`} source="CoinGecko" /> : null}
+          {cg?.low24h ? <Metric label="24h Low" value={`$${cg.low24h < 0.01 ? cg.low24h.toFixed(6) : cg.low24h.toFixed(2)}`} source="CoinGecko" /> : null}
+
+          {/* Price changes */}
+          {cg?.priceChange7d ? <Metric label="7d Change" value={formatPct(cg.priceChange7d)} color={cg.priceChange7d >= 0 ? Colors.green : Colors.red} source="CoinGecko" /> : null}
+          {cg?.priceChange30d ? <Metric label="30d Change" value={formatPct(cg.priceChange30d)} color={cg.priceChange30d >= 0 ? Colors.green : Colors.red} source="CoinGecko" /> : null}
+
+          {/* ATH */}
+          {cg?.ath ? <Metric label="All-Time High" value={`$${cg.ath < 0.01 ? cg.ath.toFixed(6) : cg.ath.toFixed(2)}`} color={Colors.green} source="CoinGecko" /> : null}
+
+          {/* On-chain data */}
+          {jup?.audit?.topHoldersPercentage != null ? (
+            <Metric
               label="Top Holders"
-              value={jup.audit.topHoldersPercentage != null ? `${jup.audit.topHoldersPercentage.toFixed(1)}%` : '—'}
-              color={jup.audit.topHoldersPercentage != null && jup.audit.topHoldersPercentage > 50 ? Colors.red : undefined}
+              value={`${jup.audit.topHoldersPercentage.toFixed(1)}%`}
+              color={jup.audit.topHoldersPercentage > 50 ? Colors.red : Colors.green}
+              source="Jupiter"
             />
-            <AnalyticsBadge
-              label="Organic Score"
-              value={jup.organicScore > 0 ? `${jup.organicScore.toFixed(0)} (${jup.organicLabel || '—'})` : '—'}
-              color={jup.organicScore >= 70 ? Colors.green : jup.organicScore >= 40 ? '#FFA500' : Colors.red}
-            />
-          </View>
-
-          {/* Authorities */}
-          <Text style={s.analyticsSectionTitle}>Authorities</Text>
-          <View style={s.analyticsGrid}>
-            <AnalyticsBadge
-              label="Mint Authority"
+          ) : null}
+          {jup ? (
+            <Metric
+              label="Mint Auth."
               value={jup.mintAuthority ? 'Active' : 'Revoked'}
               color={jup.mintAuthority ? '#FFA500' : Colors.green}
+              source="Jupiter"
             />
-            <AnalyticsBadge
-              label="Freeze Authority"
+          ) : null}
+          {jup ? (
+            <Metric
+              label="Freeze Auth."
               value={jup.freezeAuthority ? 'Active' : 'Revoked'}
               color={jup.freezeAuthority ? Colors.red : Colors.green}
+              source="Jupiter"
             />
-            <AnalyticsBadge label="Dev Mints" value={jup.audit.devMints != null ? String(jup.audit.devMints) : '—'} />
-          </View>
+          ) : null}
 
-          {/* Trading Activity */}
-          {h24 && (h24.buys > 0 || h24.sells > 0) ? (
+          {/* Buy/Sell pressure */}
+          {jup?.stats24h && (jup.stats24h.buys > 0 || jup.stats24h.sells > 0) ? (
             <>
-              <Text style={s.analyticsSectionTitle}>24h Trading Activity</Text>
-              <View style={s.analyticsGrid}>
-                <AnalyticsBadge label="Volume" value={h24.volume > 0 ? formatCompact(h24.volume) : '—'} />
-                <AnalyticsBadge label="Traders" value={h24.traders > 0 ? h24.traders.toLocaleString() : '—'} />
-                {sellPressure ? (
-                  <AnalyticsBadge
-                    label="Sell Pressure"
-                    value={sellPressure}
-                    color={sellPressure === 'High' ? Colors.red : sellPressure === 'Moderate' ? '#FFA500' : Colors.green}
-                  />
-                ) : null}
-              </View>
-              <SellPressureBar buys={h24.buys} sells={h24.sells} />
+              <Metric label="24h Buys" value={jup.stats24h.buys.toLocaleString()} color={Colors.green} source="Jupiter" />
+              <Metric label="24h Sells" value={jup.stats24h.sells.toLocaleString()} color={Colors.red} source="Jupiter" />
+              {jup.stats24h.traders > 0 ? <Metric label="Traders" value={jup.stats24h.traders.toLocaleString()} source="Jupiter" /> : null}
             </>
           ) : null}
 
-          {/* Pool Age */}
-          {jup.firstPool ? (
-            <View style={s.poolAge}>
-              <Text style={s.analyticsLabel}>First Pool</Text>
-              <Text style={s.analyticsValue}>{new Date(jup.firstPool).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}</Text>
-            </View>
-          ) : null}
+          {/* Supply */}
+          {cg?.circulatingSupply ? <Metric label="Circulating" value={formatCompact(cg.circulatingSupply).replace('$', '')} source="CoinGecko" /> : null}
+        </View>
+      ) : null}
 
-          {/* Tags */}
-          {jup.tags.length > 0 ? (
-            <View style={s.tagsRow}>
-              {jup.isVerified ? <View style={[s.tag, { backgroundColor: Colors.emeraldBg }]}><Text style={[s.tagText, { color: Colors.green }]}>Verified</Text></View> : null}
-              {jup.tags.filter(t => t !== 'verified').slice(0, 4).map((tag) => (
-                <View key={tag} style={s.tag}><Text style={s.tagText}>{tag}</Text></View>
-              ))}
-            </View>
-          ) : null}
-        </>
+      {/* Tags / Categories */}
+      {cg?.categories?.length ? (
+        <View style={st.tagsRow}>
+          {cg.categories.slice(0, 4).map((c: string) => (
+            <View key={c} style={st.tag}><Text style={st.tagText}>{c}</Text></View>
+          ))}
+        </View>
+      ) : jup?.tags?.length ? (
+        <View style={st.tagsRow}>
+          {jup.isVerified ? <View style={[st.tag, { backgroundColor: Colors.emeraldBg }]}><Text style={[st.tagText, { color: Colors.green }]}>Verified</Text></View> : null}
+          {jup.tags.filter((t: string) => t !== 'verified').slice(0, 3).map((t: string) => (
+            <View key={t} style={st.tag}><Text style={st.tagText}>{t}</Text></View>
+          ))}
+        </View>
+      ) : null}
+
+      {/* Pool age */}
+      {jup?.firstPool ? (
+        <Text style={st.poolText}>First pool: {new Date(jup.firstPool).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}</Text>
       ) : null}
     </View>
   );
 }
 
+function Metric({ label, value, color, source }: { label: string; value: string; color?: string; source?: string }) {
+  return (
+    <View style={st.metric}>
+      <Text style={st.metricLabel}>{label}</Text>
+      <Text style={[st.metricValue, color ? { color } : undefined]}>{value}</Text>
+      {source ? <Text style={st.metricSource}>{source}</Text> : null}
+    </View>
+  );
+}
+
+// --- Main Screen ---
 export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
   const tokens = useAppStore((s) => s.customerTokens);
   const portfolioPnl = useAppStore((s) => s.portfolioPnl);
@@ -337,11 +310,9 @@ export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
     setRefreshing(false);
   }, [refreshPnl, refreshTokens]);
 
-  const totalUsd = useMemo(() => tokens.reduce((s, t) => s + t.usdBalance, 0), [tokens]);
+  const totalUsd = useMemo(() => tokens.reduce((sum, t) => sum + t.usdBalance, 0), [tokens]);
 
   const displayTokens = useMemo(() => {
-    // Always use customerTokens (latest priced data from wallet balances)
-    // Merge PnL-specific data from portfolioPnl if available
     const pnlMap = new Map<string, { pnl24hUsd: number; change24hPct: number }>();
     if (portfolioPnl?.tokens?.length) {
       for (const pt of portfolioPnl.tokens) {
@@ -354,12 +325,8 @@ export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
       .map((t) => {
         const pnlData = pnlMap.get(t.mintAddress);
         return {
-          symbol: t.symbol,
-          name: t.name,
-          mintAddress: t.mintAddress,
-          logoUri: t.logoUri,
-          balance: t.balance,
-          usdPrice: t.usdPrice,
+          symbol: t.symbol, name: t.name, mintAddress: t.mintAddress,
+          logoUri: t.logoUri, balance: t.balance, usdPrice: t.usdPrice,
           usdBalance: t.usdBalance,
           change24hPct: pnlData?.change24hPct ?? t.change24hPct,
           pnl24hUsd: pnlData?.pnl24hUsd ?? t.usdBalance * (t.change24hPct / 100),
@@ -367,144 +334,86 @@ export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
       });
   }, [portfolioPnl, tokens]);
 
-  const pnlUsd = portfolioPnl?.unrealisedPnl24hUsd ?? displayTokens.reduce((s, t) => s + t.pnl24hUsd, 0);
-  const pnlPct = portfolioPnl?.unrealisedPnl24hPct ?? (totalUsd > 0 ? (pnlUsd / (totalUsd - pnlUsd)) * 100 : 0);
+  const pnlUsd = displayTokens.reduce((sum, t) => sum + t.pnl24hUsd, 0);
+  const pnlPct = totalUsd > 0 ? (pnlUsd / (totalUsd - pnlUsd)) * 100 : 0;
   const isUp = pnlUsd >= 0;
 
-  const gainers = useMemo(() => displayTokens.filter((t) => t.change24hPct > 0).sort((a, b) => b.change24hPct - a.change24hPct), [displayTokens]);
-  const losers = useMemo(() => displayTokens.filter((t) => t.change24hPct < 0).sort((a, b) => a.change24hPct - b.change24hPct), [displayTokens]);
-
   return (
-    <View style={s.root}>
-      <View style={s.header}>
-        <View style={s.headerLeft}>
+    <View style={st.root}>
+      {/* Header */}
+      <View style={st.header}>
+        <View style={st.headerLeft}>
           <PieChartIcon size={20} color={Colors.emeraldDark} />
-          <Text style={s.headerTitle}>Portfolio & PnL</Text>
+          <Text style={st.headerTitle}>Portfolio & PnL</Text>
         </View>
-        <Pressable onPress={onClose} style={({ pressed }) => [s.closeBtn, pressed && { opacity: 0.6 }]}>
+        <Pressable onPress={onClose} style={({ pressed }) => [st.closeBtn, pressed && { opacity: 0.6 }]}>
           <CloseIcon size={18} color={Colors.textSecondary} />
         </Pressable>
       </View>
 
       <ScrollView
-        style={s.scroll}
-        contentContainerStyle={s.scrollContent}
+        style={st.scroll}
+        contentContainerStyle={st.scrollContent}
         showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.emerald} colors={[Colors.emerald]} />
-        }
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.emerald} colors={[Colors.emerald]} />}
       >
-        {/* Portfolio Summary Card */}
-        <LinearGradient
-          colors={[...Gradients.emeraldCard]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={s.summaryCard}
-        >
-          <Text style={s.summaryLabel}>Total Portfolio Value</Text>
-          <Text style={s.summaryBalance}>
+        {/* Summary */}
+        <LinearGradient colors={[...Gradients.emeraldCard]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.summary}>
+          <Text style={st.summaryLabel}>Total Portfolio Value</Text>
+          <Text style={st.summaryBal}>
             {hideBalances ? '••••••' : `$${totalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
           </Text>
-          <View style={s.pnlRow}>
-            <View style={[s.pnlPill, { backgroundColor: isUp ? 'rgba(255,255,255,0.22)' : 'rgba(224,62,69,0.3)' }]}>
-              {isUp ? <TrendingUpIcon size={14} color="#FFFFFF" /> : <TrendingDownIcon size={14} color="#FFFFFF" />}
-              <Text style={s.pnlPillText}>
-                {hideBalances ? '••••' : `${isUp ? '+' : ''}$${Math.abs(pnlUsd).toFixed(2)} (${isUp ? '+' : ''}${pnlPct.toFixed(1)}%)`}
+          <View style={st.summaryPnlRow}>
+            <View style={[st.summaryPill, { backgroundColor: isUp ? 'rgba(255,255,255,0.22)' : 'rgba(224,62,69,0.3)' }]}>
+              {isUp ? <TrendingUpIcon size={13} color="#FFF" /> : <TrendingDownIcon size={13} color="#FFF" />}
+              <Text style={st.summaryPillText}>
+                {hideBalances ? '••••' : `${isUp ? '+' : ''}$${Math.abs(pnlUsd).toFixed(2)} (${isUp ? '+' : ''}${isFinite(pnlPct) ? pnlPct.toFixed(1) : '0.0'}%)`}
               </Text>
             </View>
-            <Text style={s.pnlPeriod}>24h Unrealised PnL</Text>
+            <Text style={st.summaryPeriod}>24h Unrealised PnL</Text>
           </View>
-          {isLoadingPnl ? <ActivityIndicator size="small" color="#FFFFFF" style={{ marginTop: 4 }} /> : null}
+          {isLoadingPnl ? <ActivityIndicator size="small" color="#FFF" style={{ marginTop: 4 }} /> : null}
         </LinearGradient>
 
-        {/* Movers Summary */}
-        {(gainers.length > 0 || losers.length > 0) ? (
-          <View style={s.moversRow}>
-            {gainers.length > 0 ? (
-              <View style={[s.moverCard, { borderColor: Colors.emeraldBg }]}>
-                <TrendingUpIcon size={14} color={Colors.green} />
-                <Text style={s.moverTitle}>Top Gainer</Text>
-                <TokenBadge symbol={gainers[0].symbol} logoUri={gainers[0].logoUri} size={28} />
-                <Text style={[s.moverSymbol, { color: Colors.green }]}>{gainers[0].symbol}</Text>
-                <Text style={[s.moverPct, { color: Colors.green }]}>+{gainers[0].change24hPct.toFixed(1)}%</Text>
+        {/* Holdings */}
+        <Text style={st.sectionTitle}>{displayTokens.length} Holdings</Text>
+        <View style={st.holdingsCard}>
+          {displayTokens.map((t, i) => {
+            const up = t.change24hPct >= 0;
+            const expanded = expandedToken === t.mintAddress;
+            return (
+              <View key={t.mintAddress}>
+                <Pressable
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    setExpandedToken(expanded ? null : t.mintAddress);
+                  }}
+                  style={({ pressed }) => [st.row, i > 0 && st.rowBorder, pressed && { opacity: 0.78 }]}
+                >
+                  <TokenBadge symbol={t.symbol} logoUri={t.logoUri} size={40} />
+                  <View style={st.rowInfo}>
+                    <Text style={st.rowSymbol}>{t.symbol}</Text>
+                    <Text style={st.rowBalance}>{hideBalances ? '••••' : `${formatTokenQty(t.balance)} ${t.symbol}`}</Text>
+                  </View>
+                  <View style={st.rowRight}>
+                    <Text style={st.rowUsd}>{hideBalances ? '••••' : `$${t.usdBalance.toFixed(2)}`}</Text>
+                    <Text style={[st.rowPct, { color: up ? Colors.green : Colors.red }]}>
+                      {up ? '▲' : '▼'} {Math.abs(t.change24hPct).toFixed(1)}%
+                      {!hideBalances && t.pnl24hUsd !== 0 ? ` ${up ? '+' : ''}$${Math.abs(t.pnl24hUsd).toFixed(2)}` : ''}
+                    </Text>
+                  </View>
+                </Pressable>
+                {expanded ? (
+                  <TokenDetail
+                    mint={t.mintAddress}
+                    symbol={t.symbol}
+                    change24h={t.change24hPct}
+                    overrideUrl={settings.backendBaseUrl}
+                  />
+                ) : null}
               </View>
-            ) : null}
-            {losers.length > 0 ? (
-              <View style={[s.moverCard, { borderColor: 'rgba(224,62,69,0.15)' }]}>
-                <TrendingDownIcon size={14} color={Colors.red} />
-                <Text style={s.moverTitle}>Top Loser</Text>
-                <TokenBadge symbol={losers[0].symbol} logoUri={losers[0].logoUri} size={28} />
-                <Text style={[s.moverSymbol, { color: Colors.red }]}>{losers[0].symbol}</Text>
-                <Text style={[s.moverPct, { color: Colors.red }]}>{losers[0].change24hPct.toFixed(1)}%</Text>
-              </View>
-            ) : null}
-          </View>
-        ) : null}
-
-        {/* All Holdings */}
-        <View style={s.section}>
-          <Text style={s.sectionTitle}>Holdings</Text>
-          <Text style={s.sectionSub}>Tap any token for detailed analytics</Text>
-          <View style={s.holdingsCard}>
-            {displayTokens.map((t, idx) => {
-              const up = t.change24hPct >= 0;
-              const isExpanded = expandedToken === t.mintAddress;
-              const cgId = SYMBOL_TO_CG_ID[t.symbol];
-              return (
-                <View key={t.mintAddress}>
-                  <Pressable
-                    onPress={() => {
-                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                      setExpandedToken(isExpanded ? null : t.mintAddress);
-                    }}
-                    style={({ pressed }) => [
-                      s.holdingRow,
-                      idx > 0 && s.rowBorder,
-                      pressed && { opacity: 0.78 },
-                    ]}
-                  >
-                    <TokenBadge symbol={t.symbol} logoUri={t.logoUri} size={38} />
-                    <View style={s.holdingInfo}>
-                      <Text style={s.holdingSymbol}>{t.symbol}</Text>
-                      <Text style={s.holdingName}>{hideBalances ? '••••' : `${formatTokenQty(t.balance)} ${t.symbol}`}</Text>
-                    </View>
-                    <View style={s.holdingRight}>
-                      <Text style={s.holdingUsd}>
-                        {hideBalances ? '••••' : `$${t.usdBalance.toFixed(2)}`}
-                      </Text>
-                      <View style={s.holdingPnlRow}>
-                        <Text style={[s.holdingPnl, { color: up ? Colors.green : Colors.red }]}>
-                          {up ? '+' : ''}{t.change24hPct.toFixed(1)}%
-                        </Text>
-                        <Text style={[s.holdingPnlUsd, { color: up ? Colors.green : Colors.red }]}>
-                          {hideBalances ? '' : ` ${up ? '+' : ''}$${Math.abs(t.pnl24hUsd).toFixed(2)}`}
-                        </Text>
-                      </View>
-                    </View>
-                    <ChevronRightIcon size={14} color={Colors.textMuted} />
-                  </Pressable>
-                  {isExpanded ? (
-                    <View style={s.expandedWrap}>
-                      {/* OHLCV Chart */}
-                      {cgId ? (
-                        <View style={s.chartSection}>
-                          <Text style={s.chartTitle}>7-Day Price Chart — {t.symbol}</Text>
-                          <MiniOhlcvChart coinGeckoId={cgId} overrideUrl={settings.backendBaseUrl} />
-                          <View style={s.chartMeta}>
-                            <Text style={s.chartMetaText}>Price: ${t.usdPrice < 0.01 ? t.usdPrice.toFixed(6) : t.usdPrice.toFixed(2)}</Text>
-                            <CoinGeckoAttribution variant="inline" sourceStatus="CoinGecko" />
-                          </View>
-                        </View>
-                      ) : null}
-
-                      {/* Jupiter Analytics */}
-                      <TokenAnalyticsPanel mint={t.mintAddress} overrideUrl={settings.backendBaseUrl} />
-                    </View>
-                  ) : null}
-                </View>
-              );
-            })}
-          </View>
+            );
+          })}
         </View>
 
         <CoinGeckoAttribution variant="banner" />
@@ -514,14 +423,7 @@ export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
   );
 }
 
-const chartStyles = StyleSheet.create({
-  container: { height: CHART_HEIGHT + 24, justifyContent: 'center', alignItems: 'center' },
-  chart: { flexDirection: 'row', alignItems: 'flex-end', gap: 1, height: CHART_HEIGHT, width: CHART_WIDTH },
-  labels: { flexDirection: 'row', justifyContent: 'space-between', width: CHART_WIDTH, marginTop: 4 },
-  label: { fontFamily: Fonts.mono, fontSize: 10, color: Colors.textMuted },
-});
-
-const s = StyleSheet.create({
+const st = StyleSheet.create({
   root: { flex: 1, backgroundColor: Colors.bg },
   header: {
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
@@ -532,82 +434,63 @@ const s = StyleSheet.create({
   headerTitle: { fontFamily: Fonts.bold, fontSize: 18, color: Colors.textPrimary },
   closeBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: Colors.bgCardLight, alignItems: 'center', justifyContent: 'center' },
   scroll: { flex: 1 },
-  scrollContent: { paddingHorizontal: 16, paddingTop: 16, gap: 16 },
+  scrollContent: { paddingHorizontal: 16, paddingTop: 16, gap: 14 },
 
-  summaryCard: { borderRadius: 22, padding: 20, gap: 8 },
+  // Summary
+  summary: { borderRadius: 22, padding: 20, gap: 6 },
   summaryLabel: { fontFamily: Fonts.semiBold, fontSize: 13, color: 'rgba(255,255,255,0.8)' },
-  summaryBalance: { fontFamily: Fonts.extraBold, fontSize: 34, color: '#FFFFFF', letterSpacing: -0.8 },
-  pnlRow: { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
-  pnlPill: { flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5 },
-  pnlPillText: { fontFamily: Fonts.bold, fontSize: 13, color: '#FFFFFF' },
-  pnlPeriod: { fontFamily: Fonts.medium, fontSize: 12, color: 'rgba(255,255,255,0.7)' },
+  summaryBal: { fontFamily: Fonts.extraBold, fontSize: 34, color: '#FFF', letterSpacing: -0.8 },
+  summaryPnlRow: { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
+  summaryPill: { flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5 },
+  summaryPillText: { fontFamily: Fonts.bold, fontSize: 13, color: '#FFF' },
+  summaryPeriod: { fontFamily: Fonts.medium, fontSize: 12, color: 'rgba(255,255,255,0.7)' },
 
-  moversRow: { flexDirection: 'row', gap: 12 },
-  moverCard: {
-    flex: 1, backgroundColor: Colors.bgCard, borderRadius: 16, borderWidth: 1,
-    padding: 14, alignItems: 'center', gap: 4, ...Shadows.soft,
-  },
-  moverTitle: { fontFamily: Fonts.medium, fontSize: 11, color: Colors.textMuted },
-  moverSymbol: { fontFamily: Fonts.bold, fontSize: 16 },
-  moverPct: { fontFamily: Fonts.bold, fontSize: 14 },
-
-  section: { gap: 6 },
+  // Holdings
   sectionTitle: { fontFamily: Fonts.bold, fontSize: 16, color: Colors.textPrimary, paddingHorizontal: 2 },
-  sectionSub: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted, paddingHorizontal: 2 },
-
   holdingsCard: {
     backgroundColor: Colors.bgCard, borderRadius: 20, borderWidth: 1,
     borderColor: Colors.border, overflow: 'hidden', ...Shadows.soft,
   },
-  holdingRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 13 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 14 },
   rowBorder: { borderTopWidth: 1, borderTopColor: Colors.border },
-  holdingInfo: { flex: 1, gap: 2 },
-  holdingSymbol: { fontFamily: Fonts.bold, fontSize: 15, color: Colors.textPrimary },
-  holdingName: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted },
-  holdingRight: { alignItems: 'flex-end', gap: 2, marginRight: 4 },
-  holdingUsd: { fontFamily: Fonts.bold, fontSize: 15, color: Colors.textPrimary },
-  holdingPnlRow: { flexDirection: 'row', alignItems: 'center' },
-  holdingPnl: { fontFamily: Fonts.semiBold, fontSize: 12 },
-  holdingPnlUsd: { fontFamily: Fonts.regular, fontSize: 11 },
+  rowInfo: { flex: 1, gap: 2 },
+  rowSymbol: { fontFamily: Fonts.bold, fontSize: 15, color: Colors.textPrimary },
+  rowBalance: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted },
+  rowRight: { alignItems: 'flex-end', gap: 2 },
+  rowUsd: { fontFamily: Fonts.bold, fontSize: 15, color: Colors.textPrimary },
+  rowPct: { fontFamily: Fonts.semiBold, fontSize: 12 },
 
-  expandedWrap: {
+  // Expanded Detail
+  detail: {
     borderTopWidth: 1, borderTopColor: Colors.border,
-    backgroundColor: Colors.bgCardLight,
+    backgroundColor: Colors.bgCardLight, paddingHorizontal: 14, paddingVertical: 14, gap: 12,
   },
-  chartSection: { paddingHorizontal: 14, paddingTop: 10, gap: 6 },
-  chartTitle: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.textSecondary },
-  chartMeta: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  chartMetaText: { fontFamily: Fonts.mono, fontSize: 11, color: Colors.textMuted },
+  detailSection: { gap: 6 },
 
-  // Analytics Panel
-  analyticsPanel: { paddingHorizontal: 14, paddingVertical: 12, gap: 10 },
-  analyticsSectionTitle: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.textPrimary, marginTop: 4 },
-  analyticsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  analyticsBadge: {
-    backgroundColor: Colors.bg, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7,
-    minWidth: (SCREEN_WIDTH - 80) / 2 - 4, gap: 2,
+  // Market Insight
+  insightBox: {
+    backgroundColor: Colors.bg, borderRadius: 12, padding: 14, gap: 6,
   },
-  analyticsLabel: { fontFamily: Fonts.medium, fontSize: 10, color: Colors.textMuted },
-  analyticsValue: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.textPrimary },
-  analyticsSectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  sourceLabel: { fontFamily: Fonts.medium, fontSize: 10, color: Colors.textMuted, backgroundColor: Colors.bg, borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2 },
-  watchlistText: { fontFamily: Fonts.regular, fontSize: 11, color: Colors.textMuted, marginTop: 2 },
-  analyticsLoading: { padding: 20, alignItems: 'center', gap: 8 },
-  analyticsLoadingText: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted },
+  insightTitle: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.textPrimary },
+  insightText: { fontFamily: Fonts.regular, fontSize: 13, color: Colors.textSecondary, lineHeight: 19 },
 
-  // Sell pressure bar
-  pressureWrap: { gap: 4 },
-  pressureBar: { flexDirection: 'row', height: 6, borderRadius: 3, overflow: 'hidden', backgroundColor: Colors.border },
-  pressureFill: { height: 6 },
-  pressureLabels: { flexDirection: 'row', justifyContent: 'space-between' },
-  pressureText: { fontFamily: Fonts.medium, fontSize: 10 },
-
-  poolAge: {
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-    backgroundColor: Colors.bg, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7,
+  // Metrics Grid
+  metricsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  metric: {
+    backgroundColor: Colors.bg, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8,
+    minWidth: (SCREEN_WIDTH - 72) / 2 - 4, gap: 1,
   },
+  metricLabel: { fontFamily: Fonts.medium, fontSize: 10, color: Colors.textMuted },
+  metricValue: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.textPrimary },
+  metricSource: { fontFamily: Fonts.regular, fontSize: 9, color: Colors.textMuted, opacity: 0.6 },
 
-  tagsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 },
+  // Tags
+  tagsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   tag: { backgroundColor: Colors.bg, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
   tagText: { fontFamily: Fonts.medium, fontSize: 10, color: Colors.textMuted },
+
+  poolText: { fontFamily: Fonts.regular, fontSize: 11, color: Colors.textMuted },
+
+  // Chart
+  chartLabel: { fontFamily: Fonts.mono, fontSize: 10, color: Colors.textMuted },
 });
