@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
-import { getLiveRates, getTokenPricesByContract } from './lib/coingecko.js';
+import { getLiveRates, getTokenPricesByContract, getCoinGeckoTokenDetail } from './lib/coingecko.js';
 import { getJupiterQuote } from './lib/jupiter.js';
 import {
   USDC_MINT_BY_CLUSTER,
@@ -724,7 +724,7 @@ setInterval(async () => {
   }
 }, ALERT_CHECK_INTERVAL_MS);
 
-// 18. Detailed token analytics from Jupiter (liquidity, holders, authorities, etc.)
+// 18. Detailed token analytics — CoinGecko (primary) + Jupiter (Solana on-chain supplement)
 app.get('/api/tokens/analytics', async (req, res) => {
   const mint = String(req.query.mint || '').trim();
   if (!mint) {
@@ -737,73 +737,82 @@ app.get('/api/tokens/analytics', async (req, res) => {
   }
 
   try {
-    const jupRes = await fetch(
-      `https://api.jup.ag/tokens/v2/search?query=${encodeURIComponent(mint)}`,
-      { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(8000) }
-    );
-    if (!jupRes.ok) {
-      res.status(502).json({ error: 'Jupiter API unavailable' });
-      return;
-    }
-    const list = (await jupRes.json()) as any[];
-    const token = list.find((t: any) => t?.id === mint);
-    if (!token) {
-      res.status(404).json({ error: 'Token not found on Jupiter' });
+    // Fetch CoinGecko (market data) and Jupiter (on-chain Solana data) in parallel
+    const [cgDetail, jupData] = await Promise.all([
+      getCoinGeckoTokenDetail(mint).catch(() => null),
+      (async () => {
+        try {
+          const jupRes = await fetch(
+            `https://api.jup.ag/tokens/v2/search?query=${encodeURIComponent(mint)}`,
+            { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(8000) }
+          );
+          if (!jupRes.ok) return null;
+          const list = (await jupRes.json()) as any[];
+          return list.find((t: any) => t?.id === mint) ?? null;
+        } catch { return null; }
+      })(),
+    ]);
+
+    if (!cgDetail && !jupData) {
+      res.status(404).json({ error: 'Token not found on CoinGecko or Jupiter' });
       return;
     }
 
     const analytics = {
-      mint: token.id,
-      symbol: token.symbol ?? '',
-      name: token.name ?? '',
-      icon: token.icon ?? '',
-      decimals: token.decimals ?? 0,
-      usdPrice: token.usdPrice ?? 0,
-      mcap: token.mcap ?? 0,
-      fdv: token.fdv ?? 0,
-      liquidity: token.liquidity ?? 0,
-      holderCount: token.holderCount ?? 0,
-      isVerified: Boolean(token.isVerified),
-      tags: token.tags ?? [],
-      tokenProgram: token.tokenProgram ?? '',
-      mintAuthority: token.mintAuthority ?? null,
-      freezeAuthority: token.freezeAuthority ?? null,
-      organicScore: token.organicScore ?? 0,
-      organicLabel: token.organicScoreLabel ?? '',
-      firstPool: token.firstPool ?? null,
-      createdAt: token.createdAt ?? null,
-      audit: {
-        topHoldersPercentage: token.audit?.topHoldersPercentage ?? null,
-        devMints: token.audit?.devMints ?? null,
-      },
-      stats5m: {
-        priceChange: token.stats5m?.priceChange ?? 0,
-        volume: token.stats5m?.volume ?? 0,
-        buys: token.stats5m?.buys ?? 0,
-        sells: token.stats5m?.sells ?? 0,
-        traders: token.stats5m?.traders ?? 0,
-      },
-      stats1h: {
-        priceChange: token.stats1h?.priceChange ?? 0,
-        volume: token.stats1h?.volume ?? 0,
-        buys: token.stats1h?.buys ?? 0,
-        sells: token.stats1h?.sells ?? 0,
-        traders: token.stats1h?.traders ?? 0,
-      },
-      stats6h: {
-        priceChange: token.stats6h?.priceChange ?? 0,
-        volume: token.stats6h?.volume ?? 0,
-        buys: token.stats6h?.buys ?? 0,
-        sells: token.stats6h?.sells ?? 0,
-        traders: token.stats6h?.traders ?? 0,
-      },
-      stats24h: {
-        priceChange: token.stats24h?.priceChange ?? 0,
-        volume: token.stats24h?.volume ?? 0,
-        buys: token.stats24h?.buys ?? 0,
-        sells: token.stats24h?.sells ?? 0,
-        traders: token.stats24h?.traders ?? 0,
-      },
+      mint,
+      // --- CoinGecko data (primary source) ---
+      coingecko: cgDetail ? {
+        id: cgDetail.id,
+        symbol: cgDetail.symbol,
+        name: cgDetail.name,
+        image: cgDetail.image,
+        currentPrice: cgDetail.currentPrice,
+        marketCap: cgDetail.marketCap,
+        marketCapRank: cgDetail.marketCapRank,
+        fdv: cgDetail.fdv,
+        totalVolume: cgDetail.totalVolume,
+        circulatingSupply: cgDetail.circulatingSupply,
+        totalSupply: cgDetail.totalSupply,
+        maxSupply: cgDetail.maxSupply,
+        ath: cgDetail.ath,
+        athDate: cgDetail.athDate,
+        atl: cgDetail.atl,
+        atlDate: cgDetail.atlDate,
+        priceChange1h: cgDetail.priceChange1h,
+        priceChange24h: cgDetail.priceChange24h,
+        priceChange7d: cgDetail.priceChange7d,
+        priceChange14d: cgDetail.priceChange14d,
+        priceChange30d: cgDetail.priceChange30d,
+        priceChange1y: cgDetail.priceChange1y,
+        high24h: cgDetail.high24h,
+        low24h: cgDetail.low24h,
+        sentimentUp: cgDetail.sentimentUp,
+        sentimentDown: cgDetail.sentimentDown,
+        watchlistUsers: cgDetail.watchlistUsers,
+        description: cgDetail.description,
+        categories: cgDetail.categories,
+      } : null,
+      // --- Jupiter on-chain data (Solana-specific supplement) ---
+      jupiter: jupData ? {
+        holderCount: jupData.holderCount ?? 0,
+        liquidity: jupData.liquidity ?? 0,
+        mintAuthority: jupData.mintAuthority ?? null,
+        freezeAuthority: jupData.freezeAuthority ?? null,
+        organicScore: jupData.organicScore ?? 0,
+        organicLabel: jupData.organicScoreLabel ?? '',
+        isVerified: Boolean(jupData.isVerified),
+        tags: jupData.tags ?? [],
+        firstPool: jupData.firstPool ?? null,
+        createdAt: jupData.createdAt ?? null,
+        audit: {
+          topHoldersPercentage: jupData.audit?.topHoldersPercentage ?? null,
+          devMints: jupData.audit?.devMints ?? null,
+        },
+        stats5m: { priceChange: jupData.stats5m?.priceChange ?? 0, volume: jupData.stats5m?.volume ?? 0, buys: jupData.stats5m?.buys ?? 0, sells: jupData.stats5m?.sells ?? 0, traders: jupData.stats5m?.traders ?? 0 },
+        stats1h: { priceChange: jupData.stats1h?.priceChange ?? 0, volume: jupData.stats1h?.volume ?? 0, buys: jupData.stats1h?.buys ?? 0, sells: jupData.stats1h?.sells ?? 0, traders: jupData.stats1h?.traders ?? 0 },
+        stats6h: { priceChange: jupData.stats6h?.priceChange ?? 0, volume: jupData.stats6h?.volume ?? 0, buys: jupData.stats6h?.buys ?? 0, sells: jupData.stats6h?.sells ?? 0, traders: jupData.stats6h?.traders ?? 0 },
+        stats24h: { priceChange: jupData.stats24h?.priceChange ?? 0, volume: jupData.stats24h?.volume ?? 0, buys: jupData.stats24h?.buys ?? 0, sells: jupData.stats24h?.sells ?? 0, traders: jupData.stats24h?.traders ?? 0 },
+      } : null,
     };
 
     res.json(analytics);

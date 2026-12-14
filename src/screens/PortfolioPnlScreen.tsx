@@ -23,7 +23,7 @@ import {
   ChevronRightIcon,
 } from '../components/Icons';
 import { useAppStore, getActiveRatePerUsdc } from '../store/useAppStore';
-import { fetchOhlcv, fetchTokenAnalytics, type TokenAnalytics } from '../services/api';
+import { fetchOhlcv, fetchTokenAnalytics, type TokenAnalytics, type CoinGeckoDetail, type JupiterOnChain } from '../services/api';
 import { formatTokenQty } from '../types';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
@@ -159,7 +159,7 @@ function TokenAnalyticsPanel({ mint, overrideUrl }: { mint: string; overrideUrl?
     );
   }
 
-  if (!data) {
+  if (!data || (!data.coingecko && !data.jupiter)) {
     return (
       <View style={s.analyticsLoading}>
         <Text style={s.analyticsLoadingText}>Analytics unavailable for this token</Text>
@@ -167,91 +167,154 @@ function TokenAnalyticsPanel({ mint, overrideUrl }: { mint: string; overrideUrl?
     );
   }
 
-  const h24 = data.stats24h;
-  const sellPressure = h24.sells > 0 && h24.buys > 0
+  const cg = data.coingecko;
+  const jup = data.jupiter;
+  const h24 = jup?.stats24h;
+  const sellPressure = h24 && h24.sells > 0 && h24.buys > 0
     ? h24.sells > h24.buys ? 'High' : h24.sells > h24.buys * 0.7 ? 'Moderate' : 'Low'
-    : '—';
+    : null;
 
   return (
     <View style={s.analyticsPanel}>
-      {/* Price Action Grid */}
-      <Text style={s.analyticsSectionTitle}>Price Action</Text>
-      <View style={s.analyticsGrid}>
-        <AnalyticsBadge label="5m" value={formatPct(data.stats5m.priceChange)} color={data.stats5m.priceChange >= 0 ? Colors.green : Colors.red} />
-        <AnalyticsBadge label="1h" value={formatPct(data.stats1h.priceChange)} color={data.stats1h.priceChange >= 0 ? Colors.green : Colors.red} />
-        <AnalyticsBadge label="6h" value={formatPct(data.stats6h.priceChange)} color={data.stats6h.priceChange >= 0 ? Colors.green : Colors.red} />
-        <AnalyticsBadge label="24h" value={formatPct(h24.priceChange)} color={h24.priceChange >= 0 ? Colors.green : Colors.red} />
-      </View>
+      {/* CoinGecko Market Data (primary) */}
+      {cg ? (
+        <>
+          <View style={s.analyticsSectionHeader}>
+            <Text style={s.analyticsSectionTitle}>Market Data</Text>
+            <CoinGeckoAttribution variant="inline" sourceStatus="CoinGecko" />
+          </View>
+          <View style={s.analyticsGrid}>
+            <AnalyticsBadge label="Market Cap" value={cg.marketCap > 0 ? formatCompact(cg.marketCap) : '—'} />
+            <AnalyticsBadge label="FDV" value={cg.fdv > 0 ? formatCompact(cg.fdv) : '—'} />
+            <AnalyticsBadge label="24h Volume" value={cg.totalVolume > 0 ? formatCompact(cg.totalVolume) : '—'} />
+            {cg.marketCapRank ? <AnalyticsBadge label="CG Rank" value={`#${cg.marketCapRank}`} /> : null}
+          </View>
 
-      {/* Market Data */}
-      <Text style={s.analyticsSectionTitle}>Market Data</Text>
-      <View style={s.analyticsGrid}>
-        <AnalyticsBadge label="Liquidity" value={data.liquidity > 0 ? formatCompact(data.liquidity) : '—'} />
-        <AnalyticsBadge label="Market Cap" value={data.mcap > 0 ? formatCompact(data.mcap) : '—'} />
-        <AnalyticsBadge label="FDV" value={data.fdv > 0 ? formatCompact(data.fdv) : '—'} />
-        <AnalyticsBadge label="24h Volume" value={h24.volume > 0 ? formatCompact(h24.volume) : '—'} />
-      </View>
+          {/* Price Changes from CoinGecko */}
+          <Text style={s.analyticsSectionTitle}>Price Changes</Text>
+          <View style={s.analyticsGrid}>
+            <AnalyticsBadge label="1h" value={formatPct(cg.priceChange1h)} color={cg.priceChange1h >= 0 ? Colors.green : Colors.red} />
+            <AnalyticsBadge label="24h" value={formatPct(cg.priceChange24h)} color={cg.priceChange24h >= 0 ? Colors.green : Colors.red} />
+            <AnalyticsBadge label="7d" value={formatPct(cg.priceChange7d)} color={cg.priceChange7d >= 0 ? Colors.green : Colors.red} />
+            <AnalyticsBadge label="30d" value={formatPct(cg.priceChange30d)} color={cg.priceChange30d >= 0 ? Colors.green : Colors.red} />
+          </View>
 
-      {/* Holder & Trust */}
-      <Text style={s.analyticsSectionTitle}>Holder & Trust</Text>
-      <View style={s.analyticsGrid}>
-        <AnalyticsBadge label="Holders" value={data.holderCount > 0 ? data.holderCount.toLocaleString() : '—'} />
-        <AnalyticsBadge
-          label="Top Holders"
-          value={data.audit.topHoldersPercentage != null ? `${data.audit.topHoldersPercentage.toFixed(1)}%` : '—'}
-          color={data.audit.topHoldersPercentage != null && data.audit.topHoldersPercentage > 50 ? Colors.red : undefined}
-        />
-        <AnalyticsBadge
-          label="Organic Score"
-          value={data.organicScore > 0 ? `${data.organicScore.toFixed(0)} (${data.organicLabel || '—'})` : '—'}
-          color={data.organicScore >= 70 ? Colors.green : data.organicScore >= 40 ? '#FFA500' : Colors.red}
-        />
-        <AnalyticsBadge label="Dev Mints" value={data.audit.devMints != null ? String(data.audit.devMints) : '—'} />
-      </View>
+          {/* ATH / ATL */}
+          <Text style={s.analyticsSectionTitle}>All-Time High / Low</Text>
+          <View style={s.analyticsGrid}>
+            <AnalyticsBadge label="ATH" value={cg.ath > 0 ? `$${cg.ath < 0.01 ? cg.ath.toFixed(6) : cg.ath.toFixed(2)}` : '—'} color={Colors.green} />
+            <AnalyticsBadge label="ATL" value={cg.atl > 0 ? `$${cg.atl < 0.01 ? cg.atl.toFixed(6) : cg.atl.toFixed(2)}` : '—'} color={Colors.red} />
+            <AnalyticsBadge label="24h High" value={cg.high24h > 0 ? `$${cg.high24h < 0.01 ? cg.high24h.toFixed(6) : cg.high24h.toFixed(2)}` : '—'} />
+            <AnalyticsBadge label="24h Low" value={cg.low24h > 0 ? `$${cg.low24h < 0.01 ? cg.low24h.toFixed(6) : cg.low24h.toFixed(2)}` : '—'} />
+          </View>
 
-      {/* Authorities */}
-      <Text style={s.analyticsSectionTitle}>Authorities</Text>
-      <View style={s.analyticsGrid}>
-        <AnalyticsBadge
-          label="Mint Authority"
-          value={data.mintAuthority ? 'Active' : 'Revoked'}
-          color={data.mintAuthority ? '#FFA500' : Colors.green}
-        />
-        <AnalyticsBadge
-          label="Freeze Authority"
-          value={data.freezeAuthority ? 'Active' : 'Revoked'}
-          color={data.freezeAuthority ? Colors.red : Colors.green}
-        />
-      </View>
+          {/* Supply */}
+          <Text style={s.analyticsSectionTitle}>Supply</Text>
+          <View style={s.analyticsGrid}>
+            <AnalyticsBadge label="Circulating" value={cg.circulatingSupply > 0 ? formatCompact(cg.circulatingSupply).replace('$', '') : '—'} />
+            <AnalyticsBadge label="Total" value={cg.totalSupply ? formatCompact(cg.totalSupply).replace('$', '') : '—'} />
+            <AnalyticsBadge label="Max" value={cg.maxSupply ? formatCompact(cg.maxSupply).replace('$', '') : '∞'} />
+          </View>
 
-      {/* Trading Activity (24h) */}
-      <Text style={s.analyticsSectionTitle}>24h Trading Activity</Text>
-      <View style={s.analyticsGrid}>
-        <AnalyticsBadge label="Traders" value={h24.traders > 0 ? h24.traders.toLocaleString() : '—'} />
-        <AnalyticsBadge
-          label="Sell Pressure"
-          value={sellPressure}
-          color={sellPressure === 'High' ? Colors.red : sellPressure === 'Moderate' ? '#FFA500' : Colors.green}
-        />
-      </View>
-      <SellPressureBar buys={h24.buys} sells={h24.sells} />
+          {/* Community Sentiment */}
+          {cg.sentimentUp > 0 || cg.sentimentDown > 0 ? (
+            <>
+              <Text style={s.analyticsSectionTitle}>Community Sentiment</Text>
+              <SellPressureBar buys={Math.round(cg.sentimentUp)} sells={Math.round(cg.sentimentDown)} />
+              {cg.watchlistUsers > 0 ? (
+                <Text style={s.watchlistText}>{cg.watchlistUsers.toLocaleString()} watchlist users on CoinGecko</Text>
+              ) : null}
+            </>
+          ) : null}
 
-      {/* Pool Age */}
-      {data.firstPool ? (
-        <View style={s.poolAge}>
-          <Text style={s.analyticsLabel}>First Pool Created</Text>
-          <Text style={s.analyticsValue}>{new Date(data.firstPool).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}</Text>
-        </View>
+          {/* Categories */}
+          {cg.categories.length > 0 ? (
+            <View style={s.tagsRow}>
+              {cg.categories.slice(0, 5).map((cat) => (
+                <View key={cat} style={s.tag}><Text style={s.tagText}>{cat}</Text></View>
+              ))}
+            </View>
+          ) : null}
+        </>
       ) : null}
 
-      {/* Tags */}
-      {data.tags.length > 0 ? (
-        <View style={s.tagsRow}>
-          {data.isVerified ? <View style={[s.tag, { backgroundColor: Colors.emeraldBg }]}><Text style={[s.tagText, { color: Colors.green }]}>Verified</Text></View> : null}
-          {data.tags.filter(t => t !== 'verified').slice(0, 4).map((tag) => (
-            <View key={tag} style={s.tag}><Text style={s.tagText}>{tag}</Text></View>
-          ))}
-        </View>
+      {/* Jupiter On-Chain Data (Solana supplement) */}
+      {jup ? (
+        <>
+          <View style={[s.analyticsSectionHeader, { marginTop: cg ? 8 : 0 }]}>
+            <Text style={s.analyticsSectionTitle}>On-Chain Data</Text>
+            <Text style={s.sourceLabel}>Jupiter</Text>
+          </View>
+
+          {/* Liquidity & Holders */}
+          <View style={s.analyticsGrid}>
+            <AnalyticsBadge label="Liquidity" value={jup.liquidity > 0 ? formatCompact(jup.liquidity) : '—'} />
+            <AnalyticsBadge label="Holders" value={jup.holderCount > 0 ? jup.holderCount.toLocaleString() : '—'} />
+            <AnalyticsBadge
+              label="Top Holders"
+              value={jup.audit.topHoldersPercentage != null ? `${jup.audit.topHoldersPercentage.toFixed(1)}%` : '—'}
+              color={jup.audit.topHoldersPercentage != null && jup.audit.topHoldersPercentage > 50 ? Colors.red : undefined}
+            />
+            <AnalyticsBadge
+              label="Organic Score"
+              value={jup.organicScore > 0 ? `${jup.organicScore.toFixed(0)} (${jup.organicLabel || '—'})` : '—'}
+              color={jup.organicScore >= 70 ? Colors.green : jup.organicScore >= 40 ? '#FFA500' : Colors.red}
+            />
+          </View>
+
+          {/* Authorities */}
+          <Text style={s.analyticsSectionTitle}>Authorities</Text>
+          <View style={s.analyticsGrid}>
+            <AnalyticsBadge
+              label="Mint Authority"
+              value={jup.mintAuthority ? 'Active' : 'Revoked'}
+              color={jup.mintAuthority ? '#FFA500' : Colors.green}
+            />
+            <AnalyticsBadge
+              label="Freeze Authority"
+              value={jup.freezeAuthority ? 'Active' : 'Revoked'}
+              color={jup.freezeAuthority ? Colors.red : Colors.green}
+            />
+            <AnalyticsBadge label="Dev Mints" value={jup.audit.devMints != null ? String(jup.audit.devMints) : '—'} />
+          </View>
+
+          {/* Trading Activity */}
+          {h24 && (h24.buys > 0 || h24.sells > 0) ? (
+            <>
+              <Text style={s.analyticsSectionTitle}>24h Trading Activity</Text>
+              <View style={s.analyticsGrid}>
+                <AnalyticsBadge label="Volume" value={h24.volume > 0 ? formatCompact(h24.volume) : '—'} />
+                <AnalyticsBadge label="Traders" value={h24.traders > 0 ? h24.traders.toLocaleString() : '—'} />
+                {sellPressure ? (
+                  <AnalyticsBadge
+                    label="Sell Pressure"
+                    value={sellPressure}
+                    color={sellPressure === 'High' ? Colors.red : sellPressure === 'Moderate' ? '#FFA500' : Colors.green}
+                  />
+                ) : null}
+              </View>
+              <SellPressureBar buys={h24.buys} sells={h24.sells} />
+            </>
+          ) : null}
+
+          {/* Pool Age */}
+          {jup.firstPool ? (
+            <View style={s.poolAge}>
+              <Text style={s.analyticsLabel}>First Pool</Text>
+              <Text style={s.analyticsValue}>{new Date(jup.firstPool).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}</Text>
+            </View>
+          ) : null}
+
+          {/* Tags */}
+          {jup.tags.length > 0 ? (
+            <View style={s.tagsRow}>
+              {jup.isVerified ? <View style={[s.tag, { backgroundColor: Colors.emeraldBg }]}><Text style={[s.tagText, { color: Colors.green }]}>Verified</Text></View> : null}
+              {jup.tags.filter(t => t !== 'verified').slice(0, 4).map((tag) => (
+                <View key={tag} style={s.tag}><Text style={s.tagText}>{tag}</Text></View>
+              ))}
+            </View>
+          ) : null}
+        </>
       ) : null}
     </View>
   );
@@ -518,6 +581,9 @@ const s = StyleSheet.create({
   },
   analyticsLabel: { fontFamily: Fonts.medium, fontSize: 10, color: Colors.textMuted },
   analyticsValue: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.textPrimary },
+  analyticsSectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  sourceLabel: { fontFamily: Fonts.medium, fontSize: 10, color: Colors.textMuted, backgroundColor: Colors.bg, borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2 },
+  watchlistText: { fontFamily: Fonts.regular, fontSize: 11, color: Colors.textMuted, marginTop: 2 },
   analyticsLoading: { padding: 20, alignItems: 'center', gap: 8 },
   analyticsLoadingText: { fontFamily: Fonts.regular, fontSize: 12, color: Colors.textMuted },
 

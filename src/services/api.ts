@@ -410,34 +410,60 @@ export async function searchTokens(
 
 // --- Token Analytics (Jupiter) ---
 
-export interface TokenAnalytics {
-  mint: string;
+export interface CoinGeckoDetail {
+  id: string;
   symbol: string;
   name: string;
-  icon: string;
-  decimals: number;
-  usdPrice: number;
-  mcap: number;
+  image: string;
+  currentPrice: number;
+  marketCap: number;
+  marketCapRank: number | null;
   fdv: number;
-  liquidity: number;
+  totalVolume: number;
+  circulatingSupply: number;
+  totalSupply: number | null;
+  maxSupply: number | null;
+  ath: number;
+  athDate: string;
+  atl: number;
+  atlDate: string;
+  priceChange1h: number;
+  priceChange24h: number;
+  priceChange7d: number;
+  priceChange14d: number;
+  priceChange30d: number;
+  priceChange1y: number;
+  high24h: number;
+  low24h: number;
+  sentimentUp: number;
+  sentimentDown: number;
+  watchlistUsers: number;
+  description: string;
+  categories: string[];
+}
+
+export interface JupiterOnChain {
   holderCount: number;
-  isVerified: boolean;
-  tags: string[];
-  tokenProgram: string;
+  liquidity: number;
   mintAuthority: string | null;
   freezeAuthority: string | null;
   organicScore: number;
   organicLabel: string;
+  isVerified: boolean;
+  tags: string[];
   firstPool: string | null;
   createdAt: string | null;
-  audit: {
-    topHoldersPercentage: number | null;
-    devMints: number | null;
-  };
+  audit: { topHoldersPercentage: number | null; devMints: number | null };
   stats5m: { priceChange: number; volume: number; buys: number; sells: number; traders: number };
   stats1h: { priceChange: number; volume: number; buys: number; sells: number; traders: number };
   stats6h: { priceChange: number; volume: number; buys: number; sells: number; traders: number };
   stats24h: { priceChange: number; volume: number; buys: number; sells: number; traders: number };
+}
+
+export interface TokenAnalytics {
+  mint: string;
+  coingecko: CoinGeckoDetail | null;
+  jupiter: JupiterOnChain | null;
 }
 
 export async function fetchTokenAnalytics(

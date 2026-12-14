@@ -185,3 +185,116 @@ export async function getTokenPricesByContract(
 
   return result;
 }
+
+// Detailed token data from CoinGecko — used for analytics panel
+export interface CoinGeckoTokenDetail {
+  id: string;
+  symbol: string;
+  name: string;
+  image: string;
+  currentPrice: number;
+  marketCap: number;
+  marketCapRank: number | null;
+  fdv: number;
+  totalVolume: number;
+  circulatingSupply: number;
+  totalSupply: number | null;
+  maxSupply: number | null;
+  ath: number;
+  athDate: string;
+  atl: number;
+  atlDate: string;
+  priceChange1h: number;
+  priceChange24h: number;
+  priceChange7d: number;
+  priceChange14d: number;
+  priceChange30d: number;
+  priceChange1y: number;
+  high24h: number;
+  low24h: number;
+  sentimentUp: number;
+  sentimentDown: number;
+  watchlistUsers: number;
+  description: string;
+  categories: string[];
+}
+
+const detailCache = new Map<string, { data: CoinGeckoTokenDetail; at: number }>();
+const DETAIL_CACHE_TTL = 120_000;
+
+export async function getCoinGeckoTokenDetail(
+  coinGeckoIdOrMint: string
+): Promise<CoinGeckoTokenDetail | null> {
+  const cached = detailCache.get(coinGeckoIdOrMint);
+  if (cached && Date.now() - cached.at < DETAIL_CACHE_TTL) return cached.data;
+
+  const { baseUrl, headers } = getConfig();
+
+  // Try as CoinGecko ID first, then as Solana contract address
+  let json: any = null;
+
+  // Check if it's a known CoinGecko ID (short slug) vs a Solana mint address (base58)
+  const isMintAddress = coinGeckoIdOrMint.length > 30;
+
+  if (isMintAddress) {
+    try {
+      const url = `${baseUrl}/coins/solana/contract/${coinGeckoIdOrMint}`;
+      const res = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+      if (res.ok) json = await res.json();
+    } catch {}
+  }
+
+  if (!json) {
+    // Try known SOLANA_TOKENS map
+    const knownEntry = Object.entries(SOLANA_TOKENS).find(
+      ([, v]) => v.cgId === coinGeckoIdOrMint
+    );
+    const cgId = knownEntry ? knownEntry[1].cgId : coinGeckoIdOrMint;
+    try {
+      const url = `${baseUrl}/coins/${cgId}?localization=false&tickers=false&community_data=true&developer_data=false&sparkline=false`;
+      const res = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+      if (res.ok) json = await res.json();
+    } catch {}
+  }
+
+  if (!json) return null;
+
+  const md = json.market_data ?? {};
+  const detail: CoinGeckoTokenDetail = {
+    id: json.id ?? '',
+    symbol: json.symbol ?? '',
+    name: json.name ?? '',
+    image: json.image?.large ?? json.image?.small ?? '',
+    currentPrice: md.current_price?.usd ?? 0,
+    marketCap: md.market_cap?.usd ?? 0,
+    marketCapRank: json.market_cap_rank ?? null,
+    fdv: md.fully_diluted_valuation?.usd ?? 0,
+    totalVolume: md.total_volume?.usd ?? 0,
+    circulatingSupply: md.circulating_supply ?? 0,
+    totalSupply: md.total_supply ?? null,
+    maxSupply: md.max_supply ?? null,
+    ath: md.ath?.usd ?? 0,
+    athDate: md.ath_date?.usd ?? '',
+    atl: md.atl?.usd ?? 0,
+    atlDate: md.atl_date?.usd ?? '',
+    priceChange1h: md.price_change_percentage_1h_in_currency?.usd ?? 0,
+    priceChange24h: md.price_change_percentage_24h ?? 0,
+    priceChange7d: md.price_change_percentage_7d ?? 0,
+    priceChange14d: md.price_change_percentage_14d ?? 0,
+    priceChange30d: md.price_change_percentage_30d ?? 0,
+    priceChange1y: md.price_change_percentage_1y ?? 0,
+    high24h: md.high_24h?.usd ?? 0,
+    low24h: md.low_24h?.usd ?? 0,
+    sentimentUp: json.sentiment_votes_up_percentage ?? 0,
+    sentimentDown: json.sentiment_votes_down_percentage ?? 0,
+    watchlistUsers: json.watchlist_portfolio_users ?? 0,
+    description: (json.description?.en ?? '').slice(0, 300),
+    categories: json.categories ?? [],
+  };
+
+  detailCache.set(coinGeckoIdOrMint, { data: detail, at: Date.now() });
+  if (isMintAddress && detail.id) {
+    detailCache.set(detail.id, { data: detail, at: Date.now() });
+  }
+  return detail;
+}
