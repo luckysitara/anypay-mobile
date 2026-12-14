@@ -76,6 +76,7 @@ import {
   getExplorerAddressUrl,
 } from '../types';
 import { AlertsScreen } from './AlertsScreen';
+import { PortfolioPnlScreen } from './PortfolioPnlScreen';
 
 export function HomeScreen() {
   const navigation = useNavigation<BottomTabNavigationProp<RootTabParamList>>();
@@ -126,6 +127,9 @@ export function HomeScreen() {
   // Alerts modal state
   const [alertsOpen, setAlertsOpen] = useState(false);
 
+  // PnL modal state
+  const [pnlOpen, setPnlOpen] = useState(false);
+
   useEffect(() => {
     if (walletSession.connected) {
       refreshTokens();
@@ -149,6 +153,15 @@ export function HomeScreen() {
   const totalUsd = useMemo(() => tokens.reduce((s, t) => s + t.usdBalance, 0), [tokens]);
   const activeFiatRate = getActiveRatePerUsdc(rates, selectedCurrency);
   const totalFiat = activeFiatRate > 0 ? totalUsd * activeFiatRate : 0;
+
+  const pnl24h = useMemo(() => {
+    if (portfolioPnl) {
+      return { usd: portfolioPnl.unrealisedPnl24hUsd, pct: portfolioPnl.unrealisedPnl24hPct };
+    }
+    const pnlUsd = tokens.reduce((s, t) => s + t.usdBalance * (t.change24hPct / 100), 0);
+    const pct = totalUsd > 0 ? (pnlUsd / (totalUsd - pnlUsd)) * 100 : 0;
+    return { usd: pnlUsd, pct: isFinite(pct) ? pct : 0 };
+  }, [portfolioPnl, tokens, totalUsd]);
 
   const sortedTokens = useMemo(
     () => [...tokens].sort((a, b) => b.usdBalance - a.usdBalance || b.balance - a.balance),
@@ -547,15 +560,38 @@ export function HomeScreen() {
               </Text>
             </View>
 
+            {walletSession.connected && sortedTokens.length > 0 ? (
+              <Pressable
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  setPnlOpen(true);
+                }}
+                style={({ pressed }) => [styles.pnlStripRow, pressed && { opacity: 0.8 }]}
+              >
+                <View style={[styles.pnlStripPill, { backgroundColor: pnl24h.usd >= 0 ? 'rgba(255,255,255,0.22)' : 'rgba(224,62,69,0.3)' }]}>
+                  {pnl24h.usd >= 0 ? (
+                    <TrendingUpIcon size={12} color="#FFFFFF" />
+                  ) : (
+                    <TrendingDownIcon size={12} color="#FFFFFF" />
+                  )}
+                  <Text style={styles.pnlStripText}>
+                    {hideBalances ? '••••' : `${pnl24h.usd >= 0 ? '+' : ''}${pnl24h.pct.toFixed(1)}% 24h`}
+                  </Text>
+                </View>
+                <View style={styles.pnlStripLink}>
+                  <Text style={styles.pnlStripLinkText}>Portfolio & PnL</Text>
+                  <ChevronRightIcon size={12} color="#FFFFFF" />
+                </View>
+              </Pressable>
+            ) : null}
+
             <View style={styles.emeraldSubRow}>
               {walletSession.connected ? (
                 <>
                   <Text style={styles.emeraldSubText}>
                     {hideBalances
                       ? '••••'
-                      : selectedCurrency.code !== 'USD' && totalFiat > 0
-                        ? `≈ ${formatFiatAmount(selectedCurrency, totalFiat)}`
-                        : `${sortedTokens.length} asset${sortedTokens.length === 1 ? '' : 's'} · ${settings.cluster === 'devnet' ? 'Devnet' : 'Mainnet'}`}
+                      : `${sortedTokens.length} asset${sortedTokens.length === 1 ? '' : 's'} · ${settings.cluster === 'devnet' ? 'Devnet' : 'Mainnet'}`}
                   </Text>
                   <Pressable
                     onPress={handleCopyAddress}
@@ -610,117 +646,6 @@ export function HomeScreen() {
           </Pressable>
         </View>
 
-        {/* Portfolio PnL Card */}
-        {walletSession.connected ? (
-          <View style={styles.pnlCard}>
-            <View style={styles.pnlHeader}>
-              <View style={styles.pnlTitleRow}>
-                <PieChartIcon size={16} color={Colors.emeraldDark} />
-                <Text style={styles.pnlTitle}>24h Portfolio PnL</Text>
-              </View>
-              {isLoadingPnl ? (
-                <ActivityIndicator size="small" color={Colors.emerald} />
-              ) : (
-                <CoinGeckoAttribution variant="inline" sourceStatus="CoinGecko" />
-              )}
-            </View>
-            <View style={styles.pnlBody}>
-              {portfolioPnl ? (
-                <>
-                  <View style={styles.pnlMainStat}>
-                    <Text style={styles.pnlTotal}>
-                      {hideBalances
-                        ? '••••'
-                        : `$${portfolioPnl.totalPortfolioUsd.toLocaleString('en-US', {
-                            minimumFractionDigits: 2,
-                            maximumFractionDigits: 2,
-                          })}`}
-                    </Text>
-                    <View
-                      style={[
-                        styles.pnlDeltaPill,
-                        {
-                          backgroundColor:
-                            portfolioPnl.unrealisedPnl24hUsd >= 0
-                              ? Colors.emeraldBg
-                              : 'rgba(224,62,69,0.10)',
-                        },
-                      ]}
-                    >
-                      {portfolioPnl.unrealisedPnl24hUsd >= 0 ? (
-                        <TrendingUpIcon size={13} color={Colors.green} />
-                      ) : (
-                        <TrendingDownIcon size={13} color={Colors.red} />
-                      )}
-                      <Text
-                        style={[
-                          styles.pnlDeltaText,
-                          {
-                            color:
-                              portfolioPnl.unrealisedPnl24hUsd >= 0 ? Colors.green : Colors.red,
-                          },
-                        ]}
-                      >
-                        {hideBalances
-                          ? '••••'
-                          : `${portfolioPnl.unrealisedPnl24hUsd >= 0 ? '+' : ''}$${Math.abs(
-                              portfolioPnl.unrealisedPnl24hUsd
-                            ).toFixed(2)} (${portfolioPnl.unrealisedPnl24hPct >= 0 ? '+' : ''}${portfolioPnl.unrealisedPnl24hPct.toFixed(1)}%)`}
-                      </Text>
-                    </View>
-                  </View>
-                  {portfolioPnl.tokens.slice(0, 3).map((t) => {
-                    const up = t.pnl24hUsd >= 0;
-                    return (
-                      <View key={t.mintAddress} style={styles.pnlTokenRow}>
-                        <Text style={styles.pnlTokenSymbol}>{t.symbol}</Text>
-                        <Text style={styles.pnlTokenBal}>
-                          {hideBalances ? '••••' : `$${t.usdBalance.toFixed(2)}`}
-                        </Text>
-                        <Text
-                          style={[styles.pnlTokenDelta, { color: up ? Colors.green : Colors.red }]}
-                        >
-                          {up ? '+' : ''}
-                          {hideBalances ? '••' : `$${t.pnl24hUsd.toFixed(2)}`}
-                        </Text>
-                      </View>
-                    );
-                  })}
-                </>
-              ) : (
-                <>
-                  <View style={styles.pnlMainStat}>
-                    <Text style={styles.pnlTotal}>
-                      {hideBalances
-                        ? '••••'
-                        : `$${totalUsd.toLocaleString('en-US', {
-                            minimumFractionDigits: 2,
-                            maximumFractionDigits: 2,
-                          })}`}
-                    </Text>
-                  </View>
-                  {sortedTokens.slice(0, 3).map((t) => {
-                    const up = t.change24hPct >= 0;
-                    return (
-                      <View key={t.mintAddress} style={styles.pnlTokenRow}>
-                        <TokenBadge symbol={t.symbol} logoUri={t.logoUri} size={22} />
-                        <Text style={styles.pnlTokenSymbol}>{t.symbol}</Text>
-                        <Text style={styles.pnlTokenBal}>
-                          {hideBalances ? '••••' : `$${t.usdBalance.toFixed(2)}`}
-                        </Text>
-                        <Text
-                          style={[styles.pnlTokenDelta, { color: up ? Colors.green : Colors.red }]}
-                        >
-                          {up ? '+' : ''}{t.change24hPct.toFixed(1)}%
-                        </Text>
-                      </View>
-                    );
-                  })}
-                </>
-              )}
-            </View>
-          </View>
-        ) : null}
 
         {/* Merchant POS Sales Bar */}
         <Pressable
@@ -1436,6 +1361,15 @@ export function HomeScreen() {
         </Pressable>
       </Modal>
 
+      {/* PORTFOLIO PNL MODAL */}
+      <Modal
+        visible={pnlOpen}
+        animationType="slide"
+        onRequestClose={() => setPnlOpen(false)}
+      >
+        <PortfolioPnlScreen onClose={() => setPnlOpen(false)} />
+      </Modal>
+
       {/* ALERTS MODAL */}
       <Modal
         visible={alertsOpen}
@@ -1512,6 +1446,31 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     letterSpacing: -0.8,
   },
+  pnlStripRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 2,
+  },
+  pnlStripPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  pnlStripText: { fontFamily: Fonts.bold, fontSize: 12, color: '#FFFFFF' },
+  pnlStripLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: Colors.onEmeraldPillBg,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  pnlStripLinkText: { fontFamily: Fonts.semiBold, fontSize: 11, color: '#FFFFFF' },
   emeraldSubRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
