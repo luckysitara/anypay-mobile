@@ -29,7 +29,7 @@ async function getPortfolioData() {
     if (!state) return null;
 
     const wallet = state.walletSession;
-    const backendUrl = state.settings?.backendBaseUrl || 'http://138.197.125.251:3088';
+    const backendUrl = state.settings?.backendBaseUrl || 'https://anypay.kikhaus.com';
     const cluster = state.settings?.cluster || 'mainnet-beta';
 
     if (!wallet?.connected || !wallet?.publicKeyBase58) return null;

@@ -17,7 +17,7 @@ import {
 
 const APP_IDENTITY = {
   name: 'AnyPay',
-  uri: 'https://anypay.app',
+  uri: 'https://anypay.kikhaus.com',
   icon: 'favicon.ico',
 };
 
