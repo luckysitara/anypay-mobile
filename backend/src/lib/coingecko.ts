@@ -106,6 +106,24 @@ export async function getLiveRates(forceRefresh = false): Promise<LiveRatesPaylo
     };
   }
 
+  // Fetch SKR (Seeker Genesis Token) price from Jupiter — not on CoinGecko
+  const SKR_MINT = 'SKRzR7HrgiKwTBQCMXGrPAMzo8H7pMFNhQzAjP6irCo';
+  try {
+    const jupRes = await fetch(`https://api.jup.ag/price/v2?ids=${SKR_MINT}`);
+    if (jupRes.ok) {
+      const jupJson = (await jupRes.json()) as any;
+      const skrData = jupJson?.data?.[SKR_MINT];
+      if (skrData?.price) {
+        prices['SKR'] = {
+          symbol: 'SKR',
+          usdPrice: parseFloat(skrData.price) || 0,
+          change24hPct: 0,
+          logoUri: 'https://arweave.net/MJrDkiJTmXMg1V6_YGcaGBit3dEbUfFCJnUbmBaRO64',
+        };
+      }
+    }
+  } catch {}
+
   const payload: LiveRatesPayload = {
     ratesPerUsdc,
     prices,

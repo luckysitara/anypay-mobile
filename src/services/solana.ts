@@ -54,7 +54,7 @@ export const KNOWN_MINTS: Record<string, KnownToken> = {
   SKRzR7HrgiKwTBQCMXGrPAMzo8H7pMFNhQzAjP6irCo: {
     symbol: 'SKR',
     name: 'Seeker Genesis',
-    logoUri: 'https://assets.coingecko.com/coins/images/4128/small/solana.png',
+    logoUri: 'https://arweave.net/MJrDkiJTmXMg1V6_YGcaGBit3dEbUfFCJnUbmBaRO64',
     decimals: 0,
     isSeekerGenesisToken: true,
   },

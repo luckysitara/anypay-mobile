@@ -395,6 +395,7 @@ export function HomeScreen() {
       ORCA: 'https://assets.coingecko.com/coins/images/17547/small/Orca_Logo.png',
       FIDA: 'https://assets.coingecko.com/coins/images/13395/small/bonfida.png',
       MNDE: 'https://assets.coingecko.com/coins/images/18867/small/MNDE.png',
+      SKR: 'https://arweave.net/MJrDkiJTmXMg1V6_YGcaGBit3dEbUfFCJnUbmBaRO64',
     };
     const all = Object.entries(marketPrices)
       .filter(([, data]) => data && data.usdPrice > 0)
