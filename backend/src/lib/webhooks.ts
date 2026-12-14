@@ -16,7 +16,16 @@ function isPrivateIpv4(parts: number[]): boolean {
 }
 
 function expandIpv6(ip: string): number[] {
-  const halves = ip.split('::');
+  // Handle dotted IPv4 suffix (e.g. ::ffff:127.0.0.1)
+  let normalized = ip;
+  const v4Suffix = ip.match(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (v4Suffix) {
+    const [, a, b, c, d] = v4Suffix.map(Number);
+    const hi = ((a << 8) | b).toString(16);
+    const lo = ((c << 8) | d).toString(16);
+    normalized = ip.slice(0, v4Suffix.index) + `${hi}:${lo}`;
+  }
+  const halves = normalized.split('::');
   const left = halves[0] ? halves[0].split(':') : [];
   const right = halves.length > 1 && halves[1] ? halves[1].split(':') : [];
   const fill = 8 - left.length - right.length;
