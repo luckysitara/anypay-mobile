@@ -703,9 +703,33 @@ setInterval(async () => {
   try {
     const triggered = await checkAlerts();
     for (const alert of triggered) {
-      const direction = alert.alertType.includes('above') ? 'above' : 'below';
-      const title = `${alert.tokenSymbol} Price Alert`;
-      const body = `${alert.tokenSymbol} is ${direction} $${alert.threshold.toLocaleString()} — now $${(alert.currentValue ?? 0).toLocaleString()}`;
+      let title = `${alert.tokenSymbol} Alert`;
+      let body = '';
+      const cv = alert.currentValue ?? 0;
+      switch (alert.alertType) {
+        case 'price_above':
+          body = `${alert.tokenSymbol} is above $${alert.threshold.toLocaleString()} — now $${cv.toLocaleString()}`;
+          break;
+        case 'price_below':
+          body = `${alert.tokenSymbol} is below $${alert.threshold.toLocaleString()} — now $${cv.toLocaleString()}`;
+          break;
+        case 'pct_change_up':
+          body = `${alert.tokenSymbol} is up ${cv.toFixed(1)}% in 24h (threshold: +${alert.threshold}%)`;
+          break;
+        case 'pct_change_down':
+          body = `${alert.tokenSymbol} is down ${cv.toFixed(1)}% in 24h (threshold: -${alert.threshold}%)`;
+          break;
+        case 'volume_above':
+          title = `${alert.tokenSymbol} Volume Spike`;
+          body = `24h volume hit $${cv.toLocaleString()} (threshold: $${alert.threshold.toLocaleString()})`;
+          break;
+        case 'mcap_above':
+          body = `${alert.tokenSymbol} market cap above $${alert.threshold.toLocaleString()} — now $${cv.toLocaleString()}`;
+          break;
+        case 'mcap_below':
+          body = `${alert.tokenSymbol} market cap below $${alert.threshold.toLocaleString()} — now $${cv.toLocaleString()}`;
+          break;
+      }
 
       if (alert.expoPushToken) {
         await sendExpoPush(alert.expoPushToken, title, body, {

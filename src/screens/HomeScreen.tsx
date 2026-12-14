@@ -592,7 +592,7 @@ export function HomeScreen() {
                   <Text style={styles.emeraldSubText}>
                     {hideBalances
                       ? '••••'
-                      : `${sortedTokens.length} asset${sortedTokens.length === 1 ? '' : 's'} · ${settings.cluster === 'devnet' ? 'Devnet' : 'Mainnet'}`}
+                      : `${sortedTokens.length} asset${sortedTokens.length === 1 ? '' : 's'}`}
                   </Text>
                   <Pressable
                     onPress={handleCopyAddress}
@@ -793,33 +793,24 @@ export function HomeScreen() {
             <Pressable
               onPress={() => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                setSettingsOpen(true);
+                navigation.navigate('Alerts');
               }}
               style={({ pressed }) => [styles.serviceItem, pressed && { opacity: 0.7 }]}
             >
-              <View
-                style={[
-                  styles.serviceIconBox,
-                  {
-                    backgroundColor:
-                      settings.cluster === 'devnet' ? Colors.amberBg : Colors.emeraldBg,
-                  },
-                ]}
-              >
-                <GlobeIcon
-                  size={19}
-                  color={settings.cluster === 'devnet' ? Colors.amber : Colors.emeraldDark}
-                />
+              <View style={[styles.serviceIconBox, { backgroundColor: Colors.amberBg }]}>
+                <BellIcon size={19} color={Colors.amber} />
               </View>
-              <Text style={styles.serviceLabel}>
-                {settings.cluster === 'devnet' ? 'Devnet' : 'Mainnet'}
-              </Text>
+              <Text style={styles.serviceLabel}>Alerts</Text>
             </Pressable>
 
             <Pressable
               onPress={() => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                handleConnect();
+                if (walletSession.connected) {
+                  setSettingsOpen(true);
+                } else {
+                  handleConnect();
+                }
               }}
               style={({ pressed }) => [styles.serviceItem, pressed && { opacity: 0.7 }]}
             >

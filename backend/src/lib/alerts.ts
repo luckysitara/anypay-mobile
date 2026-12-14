@@ -1,7 +1,7 @@
 import db from './db.js';
 import { getConfig } from './coingecko.js';
 
-export type AlertType = 'price_above' | 'price_below' | 'liquidity_above' | 'liquidity_below';
+export type AlertType = 'price_above' | 'price_below' | 'pct_change_up' | 'pct_change_down' | 'volume_above' | 'mcap_above' | 'mcap_below';
 export type AlertStatus = 'active' | 'triggered' | 'dismissed';
 
 export interface PriceAlert {
@@ -111,19 +111,24 @@ export async function checkAlerts(): Promise<PriceAlert[]> {
   const uniqueIds = [...new Set(active.map((a) => a.tokenCoinGeckoId))];
 
   const BATCH_SIZE = 200;
-  const priceMap: Record<string, number> = {};
+  const dataMap: Record<string, { price: number; pct24h?: number; vol24h?: number; mcap?: number }> = {};
   const { baseUrl, headers } = getConfig();
 
   for (let i = 0; i < uniqueIds.length; i += BATCH_SIZE) {
     const batch = uniqueIds.slice(i, i + BATCH_SIZE);
-    const url = `${baseUrl}/simple/price?ids=${batch.join(',')}&vs_currencies=usd`;
+    const url = `${baseUrl}/simple/price?ids=${batch.join(',')}&vs_currencies=usd&include_24hr_change=true&include_24hr_vol=true&include_market_cap=true`;
     try {
       const res = await fetch(url, { headers });
       if (!res.ok) continue;
       const json = (await res.json()) as Record<string, Record<string, number>>;
-      for (const [id, data] of Object.entries(json)) {
-        if (typeof data.usd === 'number') {
-          priceMap[id] = data.usd;
+      for (const [id, d] of Object.entries(json)) {
+        if (typeof d.usd === 'number') {
+          dataMap[id] = {
+            price: d.usd,
+            pct24h: d.usd_24h_change,
+            vol24h: d.usd_24h_vol,
+            mcap: d.usd_market_cap,
+          };
         }
       }
     } catch {
@@ -135,30 +140,43 @@ export async function checkAlerts(): Promise<PriceAlert[]> {
   const now = Date.now();
 
   for (const alert of active) {
-    const price = priceMap[alert.tokenCoinGeckoId];
-    if (price === undefined) continue;
+    const d = dataMap[alert.tokenCoinGeckoId];
+    if (!d) continue;
 
     let shouldTrigger = false;
+    let currentVal = d.price;
     switch (alert.alertType) {
       case 'price_above':
-        shouldTrigger = price >= alert.threshold;
+        shouldTrigger = d.price >= alert.threshold;
         break;
       case 'price_below':
-        shouldTrigger = price <= alert.threshold;
+        shouldTrigger = d.price <= alert.threshold;
         break;
-      case 'liquidity_above':
-      case 'liquidity_below':
+      case 'pct_change_up':
+        if (d.pct24h != null) { shouldTrigger = d.pct24h >= alert.threshold; currentVal = d.pct24h; }
+        break;
+      case 'pct_change_down':
+        if (d.pct24h != null) { shouldTrigger = d.pct24h <= -alert.threshold; currentVal = d.pct24h; }
+        break;
+      case 'volume_above':
+        if (d.vol24h != null) { shouldTrigger = d.vol24h >= alert.threshold; currentVal = d.vol24h; }
+        break;
+      case 'mcap_above':
+        if (d.mcap != null) { shouldTrigger = d.mcap >= alert.threshold; currentVal = d.mcap; }
+        break;
+      case 'mcap_below':
+        if (d.mcap != null) { shouldTrigger = d.mcap <= alert.threshold; currentVal = d.mcap; }
         break;
     }
 
     if (shouldTrigger) {
-      triggerStmt.run(price, now, alert.id);
+      triggerStmt.run(currentVal, now, alert.id);
       alert.status = 'triggered';
-      alert.currentValue = price;
+      alert.currentValue = currentVal;
       alert.triggeredAtMillis = now;
       triggered.push(alert);
     } else {
-      updateValueStmt.run(price, alert.id);
+      updateValueStmt.run(d.price, alert.id);
     }
   }
 

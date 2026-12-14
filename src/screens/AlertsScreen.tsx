@@ -37,9 +37,14 @@ import {
 import { registerForPushNotifications, sendLocalAlertNotification } from '../services/notifications';
 import type { PriceAlert, AlertType, TokenSearchResult } from '../types';
 
-const ALERT_TYPE_OPTIONS: { value: AlertType; label: string; icon: 'up' | 'down' }[] = [
-  { value: 'price_above', label: 'Price above', icon: 'up' },
-  { value: 'price_below', label: 'Price below', icon: 'down' },
+const ALERT_TYPE_OPTIONS: { value: AlertType; label: string; icon: 'up' | 'down'; hint: string; unit: string }[] = [
+  { value: 'price_above', label: 'Price rises above', icon: 'up', hint: 'Notify when price crosses above a target', unit: 'USD' },
+  { value: 'price_below', label: 'Price drops below', icon: 'down', hint: 'Notify when price drops below a target', unit: 'USD' },
+  { value: 'pct_change_up', label: '24h gain exceeds', icon: 'up', hint: 'Notify when 24h price change exceeds a percentage', unit: '%' },
+  { value: 'pct_change_down', label: '24h drop exceeds', icon: 'down', hint: 'Notify when 24h price drops by more than a percentage', unit: '%' },
+  { value: 'volume_above', label: 'Volume spike above', icon: 'up', hint: 'Notify when 24h trading volume exceeds a target', unit: 'USD' },
+  { value: 'mcap_above', label: 'Market cap above', icon: 'up', hint: 'Notify when market cap rises above a target', unit: 'USD' },
+  { value: 'mcap_below', label: 'Market cap below', icon: 'down', hint: 'Notify when market cap drops below a target', unit: 'USD' },
 ];
 
 export function AlertsScreen() {
@@ -204,7 +209,7 @@ export function AlertsScreen() {
         <BellIcon size={48} color={Colors.textMuted} />
         <Text style={styles.emptyTitle}>Connect Wallet</Text>
         <Text style={styles.emptySubtext}>
-          Connect your Solana wallet to set price alerts on 51M+ tokens
+          Connect your Solana wallet to set alerts on 51M+ tokens
         </Text>
       </View>
     );
@@ -228,7 +233,7 @@ export function AlertsScreen() {
         {/* Header with create button */}
         <View style={styles.headerRow}>
           <View>
-            <Text style={styles.sectionTitle}>Price Alerts</Text>
+            <Text style={styles.sectionTitle}>Alerts</Text>
             <Text style={styles.sectionSub}>
               {alerts.length} alert{alerts.length !== 1 ? 's' : ''} · 51M+ tokens
             </Text>
@@ -378,7 +383,7 @@ export function AlertsScreen() {
 
             {/* Alert type selector */}
             <Text style={[styles.fieldLabel, { marginTop: 20 }]}>Condition</Text>
-            <View style={styles.typeRow}>
+            <View style={styles.typeGrid}>
               {ALERT_TYPE_OPTIONS.map((opt) => {
                 const active = alertType === opt.value;
                 return (
@@ -395,12 +400,12 @@ export function AlertsScreen() {
                   >
                     {opt.icon === 'up' ? (
                       <TrendingUpIcon
-                        size={16}
+                        size={14}
                         color={active ? Colors.white : Colors.textSecondary}
                       />
                     ) : (
                       <TrendingDownIcon
-                        size={16}
+                        size={14}
                         color={active ? Colors.white : Colors.textSecondary}
                       />
                     )}
@@ -416,14 +421,22 @@ export function AlertsScreen() {
                 );
               })}
             </View>
+            {(() => {
+              const sel = ALERT_TYPE_OPTIONS.find((o) => o.value === alertType);
+              return sel ? <Text style={styles.conditionHint}>{sel.hint}</Text> : null;
+            })()}
 
             {/* Threshold input */}
-            <Text style={[styles.fieldLabel, { marginTop: 20 }]}>Price Threshold (USD)</Text>
+            <Text style={[styles.fieldLabel, { marginTop: 20 }]}>
+              Threshold ({ALERT_TYPE_OPTIONS.find((o) => o.value === alertType)?.unit ?? 'USD'})
+            </Text>
             <View style={styles.thresholdWrap}>
-              <Text style={styles.dollarSign}>$</Text>
+              <Text style={styles.dollarSign}>
+                {alertType.includes('pct') ? '%' : '$'}
+              </Text>
               <TextInput
                 style={styles.thresholdInput}
-                placeholder="0.00"
+                placeholder={alertType.includes('pct') ? '5.0' : '0.00'}
                 placeholderTextColor={Colors.textMuted}
                 value={thresholdInput}
                 onChangeText={setThresholdInput}
@@ -464,7 +477,24 @@ function AlertCard({
   onDismiss?: () => void;
 }) {
   const isTriggered = alert.status === 'triggered';
-  const isAbove = alert.alertType === 'price_above';
+  const isUp = alert.alertType.includes('above') || alert.alertType === 'pct_change_up';
+  const conditionText = (() => {
+    switch (alert.alertType) {
+      case 'price_above': return `Price > $${alert.threshold.toLocaleString()}`;
+      case 'price_below': return `Price < $${alert.threshold.toLocaleString()}`;
+      case 'pct_change_up': return `24h change > +${alert.threshold}%`;
+      case 'pct_change_down': return `24h change < -${alert.threshold}%`;
+      case 'volume_above': return `24h vol > $${alert.threshold.toLocaleString()}`;
+      case 'mcap_above': return `MCap > $${alert.threshold.toLocaleString()}`;
+      case 'mcap_below': return `MCap < $${alert.threshold.toLocaleString()}`;
+      default: return `${alert.alertType} ${alert.threshold}`;
+    }
+  })();
+  const currentText = (() => {
+    if (alert.currentValue == null) return null;
+    if (alert.alertType.includes('pct')) return `Now: ${alert.currentValue.toFixed(1)}%`;
+    return `Now: $${alert.currentValue.toLocaleString()}`;
+  })();
 
   return (
     <View style={[styles.alertCard, isTriggered && styles.alertCardTriggered]}>
@@ -472,10 +502,10 @@ function AlertCard({
         <View
           style={[
             styles.alertIconWrap,
-            { backgroundColor: isAbove ? Colors.greenBg : Colors.redBg },
+            { backgroundColor: isUp ? Colors.greenBg : Colors.redBg },
           ]}
         >
-          {isAbove ? (
+          {isUp ? (
             <TrendingUpIcon size={16} color={Colors.green} />
           ) : (
             <TrendingDownIcon size={16} color={Colors.red} />
@@ -483,14 +513,8 @@ function AlertCard({
         </View>
         <View style={{ flex: 1 }}>
           <Text style={styles.alertTokenSymbol}>{alert.tokenSymbol}</Text>
-          <Text style={styles.alertCondition}>
-            {isAbove ? 'Above' : 'Below'} ${alert.threshold.toLocaleString()}
-          </Text>
-          {alert.currentValue !== null && (
-            <Text style={styles.alertCurrent}>
-              Now: ${alert.currentValue.toLocaleString()}
-            </Text>
-          )}
+          <Text style={styles.alertCondition}>{conditionText}</Text>
+          {currentText ? <Text style={styles.alertCurrent}>{currentText}</Text> : null}
         </View>
       </View>
 
@@ -776,22 +800,21 @@ const styles = StyleSheet.create({
   },
 
   // Alert type
-  typeRow: {
+  typeGrid: {
     flexDirection: 'row',
-    gap: 10,
+    flexWrap: 'wrap',
+    gap: 8,
   },
   typePill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderRadius: 12,
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
     backgroundColor: Colors.bgCard,
     borderWidth: 1,
     borderColor: Colors.border,
-    flex: 1,
-    justifyContent: 'center',
   },
   typePillActive: {
     backgroundColor: Colors.emerald,
@@ -799,11 +822,18 @@ const styles = StyleSheet.create({
   },
   typePillText: {
     fontFamily: Fonts.semiBold,
-    fontSize: 14,
+    fontSize: 12,
     color: Colors.textSecondary,
   },
   typePillTextActive: {
     color: '#FFFFFF',
+  },
+  conditionHint: {
+    fontFamily: Fonts.regular,
+    fontSize: 12,
+    color: Colors.textMuted,
+    marginTop: 6,
+    lineHeight: 16,
   },
 
   // Threshold

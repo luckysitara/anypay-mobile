@@ -86,7 +86,7 @@ export interface RateSnapshot {
   updatedAtMillis: number;
 }
 
-export type AlertType = 'price_above' | 'price_below' | 'liquidity_above' | 'liquidity_below';
+export type AlertType = 'price_above' | 'price_below' | 'pct_change_up' | 'pct_change_down' | 'volume_above' | 'mcap_above' | 'mcap_below';
 export type AlertStatus = 'active' | 'triggered' | 'dismissed';
 
 export interface PriceAlert {
