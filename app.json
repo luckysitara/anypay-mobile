@@ -45,7 +45,18 @@
             {
               "name": "PortfolioWidget",
               "label": "AnyPay Portfolio",
-              "description": "See your Solana wallet holdings, PnL and token prices",
+              "description": "Live Solana wallet holdings, 24h PnL and token prices",
+              "minWidth": "250dp",
+              "minHeight": "120dp",
+              "targetCellWidth": 4,
+              "targetCellHeight": 2,
+              "resizeMode": "horizontal|vertical",
+              "updatePeriodMillis": 1800000
+            },
+            {
+              "name": "WatchlistWidget",
+              "label": "AnyPay Watchlist",
+              "description": "Live price alerts and watchlist powered by CoinGecko",
               "minWidth": "250dp",
               "minHeight": "120dp",
               "targetCellWidth": 4,

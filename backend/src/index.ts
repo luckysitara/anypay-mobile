@@ -67,7 +67,7 @@ const CURRENCY_SYMBOLS: Record<string, string> = {
 };
 
 function clientIp(req: express.Request): string {
-  return String(req.headers['x-forwarded-for'] || req.ip || 'local');
+  return req.socket.remoteAddress || req.ip || 'local';
 }
 
 // 1. Health check (RPC slot + latency + API config flags — never exposes secrets!)
@@ -330,7 +330,13 @@ app.get('/api/payments/:id', async (req, res) => {
   // Live on-chain reference polling on server
   if (payment.status === 'pending' || payment.status === 'confirming') {
     try {
-      const check = await checkReferenceConfirmed(payment.referenceKey, payment.cluster);
+      const check = await checkReferenceConfirmed(
+        payment.referenceKey,
+        payment.cluster,
+        payment.merchantAddress,
+        payment.mintAddress || USDC_MINT_BY_CLUSTER[payment.cluster],
+        payment.totalUsdcAmount,
+      );
       if (check.confirmed && check.signature) {
         const updated = updateStoredPayment(payment.id, {
           status: 'paid',
@@ -458,6 +464,10 @@ app.post('/api/tx/build-swap', async (req, res) => {
 
 // 9. Broadcast & confirm MWA-signed transaction server-side via Helius RPC
 app.post('/api/tx/submit', async (req, res) => {
+  if (!checkRateLimit(`submit:${clientIp(req)}`, 10, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   try {
     const {
       cluster: rawCluster,
@@ -508,6 +518,9 @@ app.post('/api/confirm', async (req, res) => {
       cluster: payment.cluster,
       txSignature,
       expectedReference: payment.referenceKey,
+      expectedRecipient: payment.merchantAddress,
+      expectedMint: payment.mintAddress || USDC_MINT_BY_CLUSTER[payment.cluster],
+      expectedAmount: payment.totalUsdcAmount,
     });
 
     if (!verified.confirmed) {
@@ -556,6 +569,10 @@ app.post('/api/kora/estimate', async (req, res) => {
 // 13. Submit user-signed transaction to Kora for co-signing and broadcasting
 // Kora pays SOL gas, user has already paid the token fee in-transaction
 app.post('/api/kora/send', async (req, res) => {
+  if (!checkRateLimit(`kora:${clientIp(req)}`, 5, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   try {
     const { signedTransaction } = req.body ?? {};
     if (!signedTransaction) {

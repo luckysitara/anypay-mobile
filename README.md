@@ -199,7 +199,6 @@ This entire native Android application, headless TypeScript backend, CoinGecko L
 
 ## Roadmap / Future TODO
 
-- **Browser Web Checkout Link (`https://anypay.app/pay/<id>`):** Optional standalone web fallback page for customers who receive a payment link without a mobile Solana wallet installed (kept separate from the native Android app and headless API).
 - **Solana dApp Store Listing:** Submit signed production keystore build to the Solana Seeker dApp Store.
 
 ---

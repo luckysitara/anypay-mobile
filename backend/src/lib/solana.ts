@@ -485,7 +485,13 @@ export async function getWalletActivity(address: string, cluster: Cluster, limit
   }));
 }
 
-export async function checkReferenceConfirmed(referenceKey: string, cluster: Cluster) {
+export async function checkReferenceConfirmed(
+  referenceKey: string,
+  cluster: Cluster,
+  expectedRecipient?: string,
+  expectedMint?: string,
+  expectedAmount?: number,
+) {
   const conn = getConnection(cluster);
   const sigs = await conn.getSignaturesForAddress(
     new PublicKey(referenceKey),
@@ -501,7 +507,68 @@ export async function checkReferenceConfirmed(referenceKey: string, cluster: Clu
   }
   const confirmed =
     latest.confirmationStatus === 'confirmed' || latest.confirmationStatus === 'finalized';
+
+  if (confirmed && expectedRecipient && expectedMint && expectedAmount) {
+    const valid = await validateTransferDetails(
+      conn, latest.signature, expectedRecipient, expectedMint, expectedAmount
+    );
+    if (!valid) {
+      return { found: true, confirmed: false, signature: latest.signature };
+    }
+  }
+
   return { found: true, confirmed, signature: latest.signature };
+}
+
+async function validateTransferDetails(
+  conn: Connection,
+  sig: string,
+  recipient: string,
+  mint: string,
+  expectedUiAmount: number,
+): Promise<boolean> {
+  try {
+    const tx = await conn.getTransaction(sig, {
+      commitment: 'confirmed',
+      maxSupportedTransactionVersion: 0,
+    });
+    if (!tx || tx.meta?.err) return false;
+
+    const recipientPk = new PublicKey(recipient);
+    const mintPk = new PublicKey(mint);
+    const recipientAta = await getAssociatedTokenAddress(mintPk, recipientPk);
+
+    const preBalances = tx.meta?.preTokenBalances || [];
+    const postBalances = tx.meta?.postTokenBalances || [];
+
+    const recipientAtaStr = recipientAta.toBase58();
+    const keys = tx.transaction.message.getAccountKeys();
+
+    let recipientIdx = -1;
+    for (let i = 0; i < keys.length; i++) {
+      if (keys.get(i)?.toBase58() === recipientAtaStr) {
+        recipientIdx = i;
+        break;
+      }
+    }
+    if (recipientIdx === -1) return false;
+
+    const preBal = preBalances.find(
+      (b: any) => b.accountIndex === recipientIdx && b.mint === mint
+    );
+    const postBal = postBalances.find(
+      (b: any) => b.accountIndex === recipientIdx && b.mint === mint
+    );
+
+    const preAmount = Number(preBal?.uiTokenAmount?.uiAmount || 0);
+    const postAmount = Number(postBal?.uiTokenAmount?.uiAmount || 0);
+    const received = postAmount - preAmount;
+
+    // Allow 0.5% slippage tolerance
+    return received >= expectedUiAmount * 0.995;
+  } catch {
+    return false;
+  }
 }
 
 export async function buildTransferTx(params: {
@@ -693,6 +760,9 @@ export async function verifySignatureOnChain(params: {
   cluster: Cluster;
   txSignature: string;
   expectedReference?: string;
+  expectedRecipient?: string;
+  expectedMint?: string;
+  expectedAmount?: number;
 }) {
   const conn = getConnection(params.cluster);
   const tx = await conn.getTransaction(params.txSignature, {
@@ -719,6 +789,16 @@ export async function verifySignatureOnChain(params: {
     }
     if (!matched) {
       return { confirmed: false, error: 'Transaction does not contain payment reference key' };
+    }
+  }
+
+  if (params.expectedRecipient && params.expectedMint && params.expectedAmount) {
+    const valid = await validateTransferDetails(
+      conn, params.txSignature, params.expectedRecipient,
+      params.expectedMint, params.expectedAmount,
+    );
+    if (!valid) {
+      return { confirmed: false, error: 'Transfer amount or recipient does not match invoice' };
     }
   }
 
