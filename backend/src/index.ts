@@ -122,16 +122,28 @@ app.get('/api/wallet/balances', async (req, res) => {
       getLiveRates().catch(() => null),
     ]);
 
-    // First pass: price tokens by symbol from getLiveRates
+    // First pass: price tokens by symbol from getLiveRates, or Jupiter v2 price
     const enriched = rawTokens.map((t) => {
       const price = rates?.prices[t.symbol];
       const usdPrice =
-        price?.usdPrice ?? (t.symbol === 'USDC' || t.symbol === 'USDT' ? 1.0 : 0);
+        price?.usdPrice ??
+        t.jupUsdPrice ??
+        (t.symbol === 'USDC' || t.symbol === 'USDT' ? 1.0 : 0);
+      const change24hPct = price?.change24hPct ?? t.jupChange24hPct ?? 0;
       return {
-        ...t,
+        symbol: t.symbol,
+        name: t.name,
+        mintAddress: t.mintAddress,
+        logoUri: t.logoUri,
+        decimals: t.decimals,
+        isNative: t.isNative,
+        balance: t.balance,
+        safetyStatus: t.safetyStatus,
+        safetySummary: t.safetySummary,
+        isSeekerGenesisToken: t.isSeekerGenesisToken,
         usdPrice,
         usdBalance: t.balance * usdPrice,
-        change24hPct: price?.change24hPct ?? 0,
+        change24hPct,
       };
     });
 
@@ -141,12 +153,14 @@ app.get('/api/wallet/balances', async (req, res) => {
       .map((t) => t.mintAddress);
 
     if (unpricedMints.length > 0) {
-      const contractPrices = await getTokenPricesByContract(unpricedMints).catch(() => ({}));
+      const contractPrices: Record<string, { usdPrice: number; change24hPct: number }> =
+        await getTokenPricesByContract(unpricedMints).catch(() => ({}));
       for (const t of enriched) {
-        if (t.usdPrice === 0 && contractPrices[t.mintAddress]) {
-          t.usdPrice = contractPrices[t.mintAddress].usdPrice;
+        const cp = contractPrices[t.mintAddress];
+        if (t.usdPrice === 0 && cp) {
+          t.usdPrice = cp.usdPrice;
           t.usdBalance = t.balance * t.usdPrice;
-          t.change24hPct = contractPrices[t.mintAddress].change24hPct;
+          t.change24hPct = cp.change24hPct;
         }
       }
     }

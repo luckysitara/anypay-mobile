@@ -35,8 +35,11 @@ export async function getPortfolioPnl(address: string, cluster: Cluster): Promis
 
   const tokens: TokenPnlEntry[] = rawTokens.map((t) => {
     const price = rates?.prices[t.symbol];
-    const usdPrice = price?.usdPrice ?? (t.symbol === 'USDC' || t.symbol === 'USDT' ? 1.0 : 0);
-    const change24hPct = price?.change24hPct ?? 0;
+    const usdPrice =
+      price?.usdPrice ??
+      t.jupUsdPrice ??
+      (t.symbol === 'USDC' || t.symbol === 'USDT' ? 1.0 : 0);
+    const change24hPct = price?.change24hPct ?? t.jupChange24hPct ?? 0;
     const usdBalance = t.balance * usdPrice;
 
     // 24h PnL: if current value includes X% change, then yesterday's value was

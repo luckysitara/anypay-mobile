@@ -51,6 +51,24 @@ export const KNOWN_MINTS: Record<string, KnownToken> = {
     logoUri: 'https://assets.coingecko.com/coins/images/33566/small/dogwifhat.jpg',
     decimals: 6,
   },
+  BPxxfRCXkUVhig4HS1Lh7kZqV6SPJhzfEk4x6fVBjPCy: {
+    symbol: 'BP',
+    name: 'Backpack',
+    logoUri: 'https://static.datapi.jup.ag/token-icons/2336683fadbe8e29c80aa89749602226145d97673ea0f05e5e791313c3409f48.webp',
+    decimals: 9,
+  },
+  BPSoLzmLQn47EP5aa7jmFngRL8KC3TWAeAwXwZD8ip3P: {
+    symbol: 'bpSOL',
+    name: 'Backpack Staked SOL',
+    logoUri: 'https://static.datapi.jup.ag/token-icons/608a23db8160ed1a7cd6efef4b99107be4a44d6dcb51008024a93c2d8bc55237.webp',
+    decimals: 9,
+  },
+  J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: {
+    symbol: 'JitoSOL',
+    name: 'Jito Staked SOL',
+    logoUri: 'https://static.datapi.jup.ag/token-icons/86932ec91f48cf380c8b694112b68ec9c18528deecfb82b11a88dadd927c2c6e.webp',
+    decimals: 9,
+  },
   SKRzR7HrgiKwTBQCMXGrPAMzo8H7pMFNhQzAjP6irCo: {
     symbol: 'SKR',
     name: 'Seeker Genesis',
