@@ -1,7 +1,7 @@
 import './src/polyfills';
 
 import React, { useEffect } from 'react';
-import { View, Text, StyleSheet, StatusBar, Pressable, Modal } from 'react-native';
+import { View, Text, StyleSheet, StatusBar, Pressable, Modal, Linking } from 'react-native';
 import {
   NavigationContainer,
   DefaultTheme,
@@ -52,7 +52,7 @@ SplashScreen.preventAutoHideAsync();
 
 export type RootTabParamList = {
   Home: undefined;
-  Pay: { autoScan?: boolean; scanNonce?: number } | undefined;
+  Pay: { autoScan?: boolean; scanNonce?: number; nfcUri?: string } | undefined;
   Charge: undefined;
   Alerts: undefined;
   Convert: undefined;
@@ -190,6 +190,25 @@ function AppContent() {
       if (token) setExpoPushToken(token);
     });
   }, [setExpoPushToken]);
+
+  // Handle incoming solana: deep links & NFC NDEF_DISCOVERED taps from outside the app
+  useEffect(() => {
+    const handleIncomingUrl = (url: string | null) => {
+      if (!url || !url.toLowerCase().startsWith('solana:')) return;
+      const tryNavigate = () => {
+        if (navigationRef.isReady()) {
+          navigationRef.navigate('Pay', { nfcUri: url, scanNonce: Date.now() });
+        } else {
+          setTimeout(tryNavigate, 250);
+        }
+      };
+      tryNavigate();
+    };
+
+    Linking.getInitialURL().then(handleIncomingUrl).catch(() => {});
+    const sub = Linking.addEventListener('url', ({ url }) => handleIncomingUrl(url));
+    return () => sub.remove();
+  }, []);
 
   if (!hasOnboarded) {
     return <OnboardingScreen />;

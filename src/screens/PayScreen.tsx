@@ -50,6 +50,11 @@ import {
   fetchSwapQuote,
   JupiterQuoteResponse,
 } from '../services/api';
+import {
+  startNfcReader,
+  stopNfcReader,
+  subscribeNfcRead,
+} from '../services/nfc';
 
 interface ParsedSolanaPay {
   recipient: string;
@@ -123,6 +128,8 @@ export function PayScreen() {
   const [scanTarget, setScanTarget] = useState<'pay' | 'inspect'>('pay');
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorMint, setInspectorMint] = useState<string | undefined>(undefined);
+  const [nfcOpen, setNfcOpen] = useState(false);
+  const [nfcError, setNfcError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [paying, setPaying] = useState(false);
@@ -221,12 +228,56 @@ export function PayScreen() {
     setScannerOpen(true);
   }, [permission?.granted, requestPermission]);
 
-  // Auto-open camera when navigated from Home "Scan & Pay" or TopBar QR icon
+  // Auto-open camera when navigated from Home "Scan & Pay" or TopBar QR icon,
+  // or pre-fill Pay form when opened via NFC Tap-to-Pay / solana: deep link
   useEffect(() => {
+    if (route.params?.nfcUri) {
+      const parsed = parsePaymentInput(route.params.nfcUri);
+      if (parsed) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        applyParsedPayment(parsed);
+      }
+      return;
+    }
     if (route.params?.autoScan && route.params?.scanNonce) {
       openScanner();
     }
-  }, [route.params?.scanNonce]);
+  }, [route.params?.scanNonce, route.params?.nfcUri]);
+
+  const openNfcTap = useCallback(async () => {
+    Keyboard.dismiss();
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setNfcError(null);
+    setNfcOpen(true);
+    const res = await startNfcReader();
+    if (!res.ok) {
+      setNfcError(res.error || 'Enable NFC in Android Settings to use Tap-to-Pay.');
+    }
+  }, []);
+
+  const closeNfcTap = useCallback(() => {
+    stopNfcReader();
+    setNfcOpen(false);
+    setNfcError(null);
+  }, []);
+
+  useEffect(() => {
+    if (!nfcOpen) return;
+    const unsub = subscribeNfcRead((uri) => {
+      const parsed = parsePaymentInput(uri);
+      if (parsed) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        applyParsedPayment(parsed);
+        closeNfcTap();
+      } else {
+        setNfcError('Read NFC tag, but it is not a Solana Pay invoice.');
+      }
+    });
+    return () => {
+      unsub();
+      stopNfcReader();
+    };
+  }, [nfcOpen, closeNfcTap]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -563,16 +614,23 @@ export function PayScreen() {
               end={{ x: 1, y: 0 }}
               style={styles.scanPillBtn}
             >
-              <ScanIcon size={19} color="#FFFFFF" />
-              <Text style={styles.scanPillText}>Scan QR Code</Text>
+              <ScanIcon size={18} color="#FFFFFF" />
+              <Text style={styles.scanPillText}>Scan QR</Text>
             </LinearGradient>
+          </Pressable>
+
+          <Pressable
+            onPress={openNfcTap}
+            style={({ pressed }) => [styles.nfcPillBtn, pressed && { opacity: 0.78 }]}
+          >
+            <Text style={styles.nfcPillText}>Tap NFC</Text>
           </Pressable>
 
           <Pressable
             onPress={handlePaste}
             style={({ pressed }) => [styles.pastePillBtn, pressed && { opacity: 0.78 }]}
           >
-            <CopyIcon size={17} color={Colors.emeraldDark} />
+            <CopyIcon size={16} color={Colors.emeraldDark} />
             <Text style={styles.pastePillText}>Paste</Text>
           </Pressable>
         </View>
@@ -960,6 +1018,35 @@ export function PayScreen() {
         }}
       />
 
+      {/* NFC Tap-to-Pay Modal */}
+      <Modal
+        visible={nfcOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={closeNfcTap}
+      >
+        <View style={styles.nfcOverlay}>
+          <View style={styles.nfcSheet}>
+            <View style={styles.nfcPulseOuter}>
+              <View style={styles.nfcPulseInner}>
+                <ActivityIndicator size="large" color={Colors.emerald} />
+              </View>
+            </View>
+            <Text style={styles.nfcTitle}>Ready to Tap-to-Pay</Text>
+            <Text style={styles.nfcSubtitle}>
+              Hold the back of your phone against the seller's phone (with AnyPay Charge open) or any Solana Pay NFC tag.
+            </Text>
+            {nfcError ? <Text style={styles.nfcErrorText}>{nfcError}</Text> : null}
+            <Pressable
+              onPress={closeNfcTap}
+              style={({ pressed }) => [styles.nfcCancelBtn, pressed && { opacity: 0.75 }]}
+            >
+              <Text style={styles.nfcCancelText}>Cancel</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
       <ReceiptModal payment={receiptPayment} onClose={() => setReceiptPayment(null)} />
     </KeyboardAvoidingView>
   );
@@ -981,7 +1068,7 @@ const styles = StyleSheet.create({
   },
   scanPillText: { fontFamily: Fonts.bold, fontSize: 15, color: '#FFFFFF' },
   pastePillBtn: {
-    width: 106,
+    width: 86,
     height: 50,
     borderRadius: 16,
     backgroundColor: Colors.bgCard,
@@ -990,10 +1077,76 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 5,
     ...Shadows.soft,
   },
-  pastePillText: { fontFamily: Fonts.semiBold, fontSize: 14, color: Colors.textPrimary },
+  pastePillText: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.textPrimary },
+  nfcPillBtn: {
+    width: 92,
+    height: 50,
+    borderRadius: 16,
+    backgroundColor: Colors.emeraldBg,
+    borderWidth: 1,
+    borderColor: 'rgba(0, 184, 118, 0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Shadows.soft,
+  },
+  nfcPillText: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.emeraldDark },
+  nfcOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  nfcSheet: {
+    width: '100%',
+    backgroundColor: Colors.bgCard,
+    borderRadius: 24,
+    padding: 24,
+    alignItems: 'center',
+    gap: 12,
+  },
+  nfcPulseOuter: {
+    width: 88,
+    height: 88,
+    borderRadius: 44,
+    backgroundColor: Colors.emeraldBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  nfcPulseInner: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  nfcTitle: { fontFamily: Fonts.bold, fontSize: 18, color: Colors.textPrimary },
+  nfcSubtitle: {
+    fontFamily: Fonts.regular,
+    fontSize: 13,
+    color: Colors.textSecondary,
+    textAlign: 'center',
+    lineHeight: 19,
+  },
+  nfcErrorText: {
+    fontFamily: Fonts.semiBold,
+    fontSize: 12,
+    color: Colors.red,
+    textAlign: 'center',
+  },
+  nfcCancelBtn: {
+    marginTop: 4,
+    width: '100%',
+    backgroundColor: Colors.bgCardLight,
+    borderRadius: 14,
+    paddingVertical: 13,
+    alignItems: 'center',
+  },
+  nfcCancelText: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.textPrimary },
 
   inspectorBanner: {
     flexDirection: 'row',

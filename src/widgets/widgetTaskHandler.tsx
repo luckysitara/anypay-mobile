@@ -34,17 +34,20 @@ async function getPortfolioData() {
 
     if (!wallet?.connected || !wallet?.publicKeyBase58) return null;
 
-    // Try fetching fresh PnL from backend
+    // Try fetching fresh PnL from backend (Hermes-safe AbortController timeout)
     try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
       const res = await fetch(
         `${backendUrl}/api/wallet/pnl?address=${wallet.publicKeyBase58}&cluster=${cluster}`,
-        { signal: AbortSignal.timeout(8000) }
+        { signal: controller.signal }
       );
+      clearTimeout(timer);
       if (res.ok) {
         const pnl = await res.json();
         return {
           totalUsd: formatUsd(pnl.totalPortfolioUsd),
-          pnl24h: `${pnl.unrealisedPnl24hUsd >= 0 ? '+' : ''}${formatUsd(Math.abs(pnl.unrealisedPnl24hUsd))}`,
+          pnl24h: `${pnl.unrealisedPnl24hUsd >= 0 ? '+' : '-'}${formatUsd(Math.abs(pnl.unrealisedPnl24hUsd))}`,
           pnlPct: formatPct(pnl.unrealisedPnl24hPct),
           isPositive: pnl.unrealisedPnl24hUsd >= 0,
           tokens: (pnl.tokens || []).slice(0, 3).map((t: any) => ({
@@ -53,7 +56,7 @@ async function getPortfolioData() {
             changePct: formatPct(t.change24hPct),
             isUp: t.change24hPct >= 0,
           })),
-          walletShort: shortenAddr(wallet.publicKeyBase58),
+          walletShort: wallet.skrDomain || shortenAddr(wallet.publicKeyBase58),
           updatedAt: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
         };
       }
@@ -83,7 +86,7 @@ async function getPortfolioData() {
         changePct: formatPct(t.change24hPct || 0),
         isUp: (t.change24hPct || 0) >= 0,
       })),
-      walletShort: shortenAddr(wallet.publicKeyBase58),
+      walletShort: wallet.skrDomain || shortenAddr(wallet.publicKeyBase58),
       updatedAt: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
     };
   } catch {

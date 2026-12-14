@@ -35,6 +35,7 @@
 
 AnyPay is a **100% native React Native / Expo Android app** (not a wrapped web app or PWA) built around hardware capabilities a browser tab can't deliver:
 
+- **Phone-to-Phone NFC Tap-to-Pay (Android HCE + NFC Reader)** — Merchant's phone emulates a standard NFC Forum Type 4 Tag (`HostApduService`, AID `D2760000850101`) broadcasting the live Solana Pay URI while Charge POS is open; buyer touches the back of their phone (via **Pay → Tap NFC** or directly from the Android home screen) to auto-fill and pay with any token via MWA!
 - **Camera QR Scanner** — Scan Solana Pay merchant QRs to pay with any token, OR scan any Solana token mint QR in *Scan Before You Buy* for instant CoinGecko Onchain security & liquidity checks.
 - **Native Android Push Notifications** — Real-time background alert engine fires Android notifications (as shown in `alerts.png`) for price, 24h %, volume, market cap, DEX liquidity drops, and whale concentration.
 - **Native Android Home-Screen Widget** — Persistent `react-native-android-widget` showing live portfolio value, 24h PnL, and top 3 holdings right on your home screen.
@@ -77,6 +78,7 @@ AnyPay is a **100% native React Native / Expo Android app** (not a wrapped web a
 |---|---|
 | **Mobile Wallet Adapter (MWA 2.0)** | `@solana-mobile/mobile-wallet-adapter-protocol-web3js` connects to Seed Vault, Phantom, Solflare, Backpack, or Fake Wallet. Every transfer, swap-to-pay, and 1-tap token buy is signed locally via MWA `transact()`. |
 | **Seeker `.skr` Identity** | `@onsol/tldparser` resolves the connected wallet's `.skr` domain on Mainnet and surfaces it in the TopBar greeting (`Hi, <name>.skr`), balance card, and Settings. |
+| **NFC Tap-to-Pay (Phone-to-Phone HCE)** | Custom Expo config plugin (`plugins/withAnyPayNfc.js`) adds Android `HostApduService` (NFC Forum Type 4 NDEF emulation on seller's phone) + `NfcAdapter.enableReaderMode` (`IsoDep` + `Ndef` reader on buyer's phone) + `solana:` `NDEF_DISCOVERED` intent filter. |
 | **Solana Pay QR & Reference Polling** | Charge POS generates standard `solana:` URIs with SPL USDC transfer instructions and unique reference keys, polling on-chain confirmation in real time. |
 | **Swap-to-Pay & 1-Tap Token Buy** | Customers can pay a merchant's USDC invoice with any SPL token, or buy an inspected long-tail token directly from *Scan Before You Buy* via atomic Jupiter Swap v1 routing + MWA signing. |
 | **Kora Gasless Transfers** | Optional gasless SPL transfers where Kora paymaster co-signs fees so users pay gas in USDC without holding SOL. |

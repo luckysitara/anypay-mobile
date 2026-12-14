@@ -35,6 +35,11 @@ import {
 } from '../types';
 import { isValidSolanaAddress } from '../services/wallet';
 import * as api from '../services/api';
+import {
+  getNfcStatus,
+  startNfcBroadcast,
+  stopNfcBroadcast,
+} from '../services/nfc';
 
 const PRESETS_BY_CURRENCY: Record<string, number[]> = {
   USD: [5, 10, 25, 50, 100],
@@ -101,6 +106,7 @@ export function ChargeScreen() {
   const [activeChargeId, setActiveChargeId] = useState<string | null>(null);
   const [activeQrUrl, setActiveQrUrl] = useState<string>('');
   const [copiedLink, setCopiedLink] = useState(false);
+  const [nfcBroadcasting, setNfcBroadcasting] = useState(false);
   const [receiptPayment, setReceiptPayment] = useState<Payment | null>(null);
 
   const activeCharge = useMemo(
@@ -273,12 +279,43 @@ export function ChargeScreen() {
 
   const handleNewCharge = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    stopNfcBroadcast();
+    setNfcBroadcasting(false);
     setActiveChargeId(null);
     setActiveQrUrl('');
     setAmountInput('0');
     setChargeNote('');
     setTipPercent(0);
   };
+
+  // Broadcast active Solana Pay invoice over Android NFC HCE (Tap-to-Pay!)
+  useEffect(() => {
+    let active = true;
+    const shouldBroadcast =
+      Boolean(activeCharge && activeSolanaPayUrl) &&
+      activeCharge?.status !== 'paid' &&
+      activeCharge?.status !== 'expired';
+
+    if (shouldBroadcast && activeSolanaPayUrl) {
+      getNfcStatus().then(async (st) => {
+        if (!active) return;
+        if (st.supported && st.enabled) {
+          const ok = await startNfcBroadcast(activeSolanaPayUrl);
+          if (active) setNfcBroadcasting(ok);
+        } else {
+          setNfcBroadcasting(false);
+        }
+      });
+    } else {
+      stopNfcBroadcast();
+      setNfcBroadcasting(false);
+    }
+
+    return () => {
+      active = false;
+      stopNfcBroadcast();
+    };
+  }, [activeCharge?.id, activeCharge?.status, activeSolanaPayUrl]);
 
   if (activeCharge && activeSolanaPayUrl) {
     const isPaid = activeCharge.status === 'paid';
@@ -292,9 +329,18 @@ export function ChargeScreen() {
       >
         <View style={styles.qrCard}>
           <Text style={styles.qrTitle}>
-            {isPaid ? 'Payment Confirmed' : isExpired ? 'Request Expired' : 'Scan to Pay'}
+            {isPaid ? 'Payment Confirmed' : isExpired ? 'Request Expired' : 'Tap Phone or Scan QR'}
           </Text>
           <Text style={styles.qrSub}>{activeCharge.merchantName}</Text>
+
+          {!isPaid && !isExpired && nfcBroadcasting ? (
+            <View style={styles.nfcBadge}>
+              <View style={styles.nfcDot} />
+              <Text style={styles.nfcBadgeText}>
+                NFC Tap-to-Pay Ready · Touch buyer's phone here
+              </Text>
+            </View>
+          ) : null}
 
           {isPaid ? (
             <View style={styles.confirmedCircle}>
@@ -775,6 +821,26 @@ const styles = StyleSheet.create({
   },
   qrTitle: { fontFamily: Fonts.bold, fontSize: 22, color: Colors.textPrimary },
   qrSub: { fontFamily: Fonts.medium, fontSize: 14, color: Colors.textSecondary },
+  nfcBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: Colors.emeraldBg,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+  },
+  nfcDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: Colors.emerald,
+  },
+  nfcBadgeText: {
+    fontFamily: Fonts.semiBold,
+    fontSize: 12,
+    color: Colors.emeraldDark,
+  },
   qrFrame: {
     padding: 16,
     borderRadius: 18,
