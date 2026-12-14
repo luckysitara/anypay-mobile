@@ -231,61 +231,58 @@ async function fetchJupiterTokensV2(
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (apiKey) headers['x-api-key'] = apiKey;
 
-  // Query Jupiter Tokens API v2 in batches of 50 mints
-  const CHUNK_SIZE = 50;
-  const chunks: string[][] = [];
-  for (let i = 0; i < toFetch.length; i += CHUNK_SIZE) {
-    chunks.push(toFetch.slice(i, i + CHUNK_SIZE));
+  // Query each mint individually — Jupiter search API doesn't support batch queries
+  // Run up to 10 in parallel to avoid rate limiting
+  const CONCURRENCY = 10;
+  for (let i = 0; i < toFetch.length; i += CONCURRENCY) {
+    const batch = toFetch.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      batch.map(async (mint) => {
+        try {
+          const url = `https://api.jup.ag/tokens/v2/search?query=${encodeURIComponent(mint)}`;
+          const res = await fetch(url, {
+            headers,
+            signal: AbortSignal.timeout(6000),
+          });
+          if (!res.ok) {
+            jupiterMintCache.set(mint, null);
+            return;
+          }
+          const list = (await res.json()) as Array<{
+            id?: string;
+            symbol?: string;
+            name?: string;
+            icon?: string;
+            isVerified?: boolean;
+            usdPrice?: number;
+            stats24h?: { priceChange?: number };
+          }>;
+
+          const match = list.find((item) => item?.id === mint);
+          if (match) {
+            const meta: JupTokenMeta = {
+              name: match.name ?? '',
+              symbol: match.symbol ?? '',
+              logoURI: normalizeLogoUrl(match.icon),
+              isVerified: Boolean(match.isVerified),
+              usdPrice: typeof match.usdPrice === 'number' ? match.usdPrice : 0,
+              change24hPct:
+                typeof match.stats24h?.priceChange === 'number' ? match.stats24h.priceChange : 0,
+              cachedAt: Date.now(),
+            };
+            jupiterMintCache.set(mint, meta);
+            result.set(mint, meta);
+          } else {
+            jupiterMintCache.set(mint, null);
+          }
+        } catch {
+          jupiterMintCache.set(mint, null);
+        }
+      })
+    );
   }
 
-  await Promise.all(
-    chunks.map(async (chunk) => {
-      try {
-        const url = `https://api.jup.ag/tokens/v2/search?query=${encodeURIComponent(chunk.join(','))}`;
-        const res = await fetch(url, {
-          headers,
-          signal: AbortSignal.timeout(8000),
-        });
-        if (!res.ok) return;
-        const list = (await res.json()) as Array<{
-          id?: string;
-          symbol?: string;
-          name?: string;
-          icon?: string;
-          isVerified?: boolean;
-          usdPrice?: number;
-          stats24h?: { priceChange?: number };
-        }>;
-
-        const foundSet = new Set<string>();
-        for (const item of list) {
-          if (!item?.id) continue;
-          foundSet.add(item.id);
-          const meta: JupTokenMeta = {
-            name: item.name ?? '',
-            symbol: item.symbol ?? '',
-            logoURI: normalizeLogoUrl(item.icon),
-            isVerified: Boolean(item.isVerified),
-            usdPrice: typeof item.usdPrice === 'number' ? item.usdPrice : 0,
-            change24hPct:
-              typeof item.stats24h?.priceChange === 'number' ? item.stats24h.priceChange : 0,
-            cachedAt: Date.now(),
-          };
-          jupiterMintCache.set(item.id, meta);
-          result.set(item.id, meta);
-        }
-
-        // Briefly cache misses as null (cleared when cache grows large)
-        if (jupiterMintCache.size > 5000) jupiterMintCache.clear();
-        for (const m of chunk) {
-          if (!foundSet.has(m)) jupiterMintCache.set(m, null);
-        }
-      } catch {
-        // Non-fatal; Helius DAS fallback still runs in parallel
-      }
-    })
-  );
-
+  if (jupiterMintCache.size > 5000) jupiterMintCache.clear();
   return result;
 }
 
