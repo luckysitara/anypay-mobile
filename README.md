@@ -15,19 +15,19 @@
 
 ## Install & Test (For Judges)
 
-- **Download Latest Release APK:** [**AnyPay v1.1.0 APK (GitHub Releases)**](https://github.com/luckysitara/anypay-mobile/releases/latest)
+- **Download Latest Release APK:** [**AnyPay v1.2.0 APK (GitHub Releases)**](https://github.com/luckysitara/anypay-mobile/releases/latest)
 - **Live Production Backend:** `https://anypay.kikhaus.com` (check status: [`/api/health`](https://anypay.kikhaus.com/api/health))
 - **Demo Video (≤ 3 min):** _[Add YouTube / Loom / X link before final submission]_
 
 ### Quick Judge Test Flow (2 minutes)
-1. Install `anypay-v1.1.0.apk` on a **Solana Seeker**, Android phone, or Android emulator with the **Fake Wallet** (or Phantom / Solflare / Backpack).
+1. Install `anypay-v1.2.0.apk` on a **Solana Seeker**, Android phone, or Android emulator with the **Fake Wallet** (or Phantom / Solflare / Backpack).
 2. Complete Onboarding → tap **Connect Wallet** → authorize via **Mobile Wallet Adapter (MWA)**.
 3. **Home Dashboard** loads live balances, real token logos, 24h PnL, live `SKR` market ticker, and automatically resolves your **`.skr` Seeker username** (e.g., `Hi, bughacker.skr`).
 4. Tap **Portfolio & PnL** to view **Realised & Unrealised Wallet PnL**, **Recent Onchain DEX Swaps**, and expand any holding for **CoinGecko Onchain** GT security score, DEX liquidity, 7d pool OHLCV chart, and plain-English market insights.
 5. Open **Pay → Scan Before You Buy** to scan a token QR, paste any Solana mint, or tap a **Trending Long-Tail Solana Pool** → review security verdict, top 5 holders, live DEX trades, and execute a **1-tap Buy via Wallet (MWA)**.
 6. Open **Charge** to price in USD, NGN, GBP, EUR, or PHP → live CoinGecko conversion to USDC → Solana Pay QR with live on-chain confirmation polling.
 7. Open **Alerts** to create a price, 24h move, volume, market cap, **DEX liquidity**, or **top-10 holder concentration** alert on any of CoinGecko's 51M+ tokens and receive Android push notifications.
-8. Long-press your Android home screen → **Widgets → AnyPay Portfolio** to pin your live CoinGecko portfolio & 24h PnL widget.
+8. Open **Settings → Add Widget to Home Screen** (1-tap Android pin dialog) or long-press your Android home screen → **Widgets → AnyPay Portfolio** to pin your live CoinGecko portfolio & 24h PnL widget.
 
 ---
 
