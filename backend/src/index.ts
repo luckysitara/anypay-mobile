@@ -766,9 +766,13 @@ app.get('/api/tokens/analytics', async (req, res) => {
       getCoinGeckoTokenDetail(mint).catch(() => null),
       (async () => {
         try {
+          const jupHeaders: Record<string, string> = { Accept: 'application/json' };
+          if (process.env.JUPITER_API_KEY) {
+            jupHeaders['x-api-key'] = process.env.JUPITER_API_KEY;
+          }
           const jupRes = await fetch(
             `https://api.jup.ag/tokens/v2/search?query=${encodeURIComponent(mint)}`,
-            { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(8000) }
+            { headers: jupHeaders, signal: AbortSignal.timeout(8000) }
           );
           if (!jupRes.ok) return null;
           const list = (await jupRes.json()) as any[];

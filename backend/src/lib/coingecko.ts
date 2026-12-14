@@ -106,19 +106,31 @@ export async function getLiveRates(forceRefresh = false): Promise<LiveRatesPaylo
     };
   }
 
-  // Fetch SKR (Seeker Genesis Token) price from Jupiter — not on CoinGecko
-  const SKR_MINT = 'SKRzR7HrgiKwTBQCMXGrPAMzo8H7pMFNhQzAjP6irCo';
+  // Fetch SKR (Solana Mobile Seeker) live price from Jupiter Tokens API v2
+  const SKR_MINT = 'SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3';
   try {
-    const jupRes = await fetch(`https://api.jup.ag/price/v2?ids=${SKR_MINT}`);
+    const jupHeaders: Record<string, string> = { Accept: 'application/json' };
+    if (process.env.JUPITER_API_KEY) {
+      jupHeaders['x-api-key'] = process.env.JUPITER_API_KEY;
+    }
+    const jupRes = await fetch(
+      `https://api.jup.ag/tokens/v2/search?query=${encodeURIComponent(SKR_MINT)}`,
+      { headers: jupHeaders, signal: AbortSignal.timeout(6000) }
+    );
     if (jupRes.ok) {
-      const jupJson = (await jupRes.json()) as any;
-      const skrData = jupJson?.data?.[SKR_MINT];
-      if (skrData?.price) {
+      const jupList = (await jupRes.json()) as any[];
+      const skrData = jupList.find((t: any) => t?.id === SKR_MINT);
+      if (typeof skrData?.usdPrice === 'number' && skrData.usdPrice > 0) {
         prices['SKR'] = {
           symbol: 'SKR',
-          usdPrice: parseFloat(skrData.price) || 0,
-          change24hPct: 0,
-          logoUri: 'https://arweave.net/MJrDkiJTmXMg1V6_YGcaGBit3dEbUfFCJnUbmBaRO64',
+          usdPrice: skrData.usdPrice,
+          change24hPct:
+            typeof skrData?.stats24h?.priceChange === 'number'
+              ? skrData.stats24h.priceChange
+              : 0,
+          logoUri:
+            skrData.icon ||
+            'https://static.datapi.jup.ag/token-icons/d7608795fa6ebae8109b54b8b6b693c7376e6c8b5e17a97334344f0f1363a14d.webp',
         };
       }
     }

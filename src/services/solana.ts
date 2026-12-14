@@ -69,6 +69,12 @@ export const KNOWN_MINTS: Record<string, KnownToken> = {
     logoUri: 'https://static.datapi.jup.ag/token-icons/86932ec91f48cf380c8b694112b68ec9c18528deecfb82b11a88dadd927c2c6e.webp',
     decimals: 9,
   },
+  SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3: {
+    symbol: 'SKR',
+    name: 'Seeker',
+    logoUri: 'https://static.datapi.jup.ag/token-icons/d7608795fa6ebae8109b54b8b6b693c7376e6c8b5e17a97334344f0f1363a14d.webp',
+    decimals: 6,
+  },
   SKRzR7HrgiKwTBQCMXGrPAMzo8H7pMFNhQzAjP6irCo: {
     symbol: 'SKR',
     name: 'Seeker Genesis',

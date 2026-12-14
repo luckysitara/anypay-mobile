@@ -161,6 +161,12 @@ export const KNOWN_MINTS: Record<string, KnownTokenMeta> = {
     logoUri: 'https://assets.coingecko.com/coins/images/31212/small/PYUSD_Logo_%282%29.png',
     decimals: 6,
   },
+  SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3: {
+    symbol: 'SKR',
+    name: 'Seeker',
+    logoUri: 'https://static.datapi.jup.ag/token-icons/d7608795fa6ebae8109b54b8b6b693c7376e6c8b5e17a97334344f0f1363a14d.webp',
+    decimals: 6,
+  },
   SKRzR7HrgiKwTBQCMXGrPAMzo8H7pMFNhQzAjP6irCo: {
     symbol: 'SKR',
     name: 'Seeker Genesis',
