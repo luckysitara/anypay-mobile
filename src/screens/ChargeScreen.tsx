@@ -447,7 +447,9 @@ export function ChargeScreen() {
         <Pressable style={styles.amountCard} onPress={() => inputRef.current?.focus()}>
           <View style={styles.amountHeaderRow}>
             <Text style={styles.toLabel} numberOfLines={1}>
-              {settings.merchantName.trim() || 'My Store'}
+              {settings.merchantName.trim() && settings.merchantName.trim() !== 'My Store'
+                ? settings.merchantName.trim()
+                : 'AnyPay Merchant'}
             </Text>
             {subtotalFiat > 0 ? (
               <Pressable

@@ -176,15 +176,15 @@ export function SettingsScreen({ onClose }: Props) {
           <Text style={styles.heading}>Merchant POS</Text>
 
           <View style={styles.inputGroup}>
-            <Text style={styles.label}>Business / Display Name</Text>
+            <Text style={styles.label}>Display / Business Name</Text>
             <TextInput
               style={styles.input}
-              value={merchantNameDraft}
+              value={merchantNameDraft === 'My Store' ? '' : merchantNameDraft}
               onChangeText={(v) => {
                 setMerchantNameDraft(v);
                 updateSettings((s) => ({ ...s, merchantName: v }));
               }}
-              placeholder="Your Business Name"
+              placeholder="Your name or business"
               placeholderTextColor={Colors.textMuted}
             />
           </View>

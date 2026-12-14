@@ -28,6 +28,7 @@ import { Colors } from './src/theme/colors';
 import { Fonts } from './src/theme/typography';
 import { useAppStore } from './src/store/useAppStore';
 import { AnyPayLogo } from './src/components/AnyPayLogo';
+import { shortenAddress } from './src/services/wallet';
 import {
   HomeIcon,
   ScanIcon,
@@ -77,16 +78,35 @@ function TopBar() {
   const insets = useSafeAreaInsets();
   const cluster = useAppStore((s) => s.settings.cluster);
   const merchantName = useAppStore((s) => s.settings.merchantName);
+  const walletSession = useAppStore((s) => s.walletSession);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const isDevnet = cluster === 'devnet';
 
+  const trimmedName = merchantName.trim();
+  const hasCustomName =
+    trimmedName.length > 0 && trimmedName.toLowerCase() !== 'my store';
+
+  const greetingText = hasCustomName
+    ? `Hi, ${trimmedName}`
+    : walletSession.connected
+      ? walletSession.hasSeekerGenesisToken
+        ? 'Hi, Seeker'
+        : `Hi, ${shortenAddress(walletSession.publicKeyBase58, 4)}`
+      : 'AnyPay';
+
   return (
     <View style={[styles.topBar, { paddingTop: insets.top + 8 }]}>
-      <View style={styles.brandRow}>
+      <Pressable
+        onPress={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          setSettingsOpen(true);
+        }}
+        style={({ pressed }) => [styles.brandRow, pressed && { opacity: 0.78 }]}
+      >
         <AnyPayLogo size={34} />
         <View style={{ flex: 1 }}>
           <Text style={styles.greeting} numberOfLines={1}>
-            Hi, {merchantName.trim() || 'AnyPay'}
+            {greetingText}
           </Text>
           <View style={styles.clusterRow}>
             <View
@@ -105,7 +125,7 @@ function TopBar() {
             </Text>
           </View>
         </View>
-      </View>
+      </Pressable>
 
       <View style={styles.topActions}>
         <Pressable

@@ -99,7 +99,7 @@ const defaultWallet: WalletSession = {
 };
 
 const defaultSettings: MerchantSettings = {
-  merchantName: 'My Store',
+  merchantName: '',
   merchantWalletAddress: '',
   backendBaseUrl: '',
   customRpcUrl: '',
