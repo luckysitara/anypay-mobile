@@ -583,7 +583,7 @@ async function validateTransferDetails(
   try {
     const recipientPk = new PublicKey(recipient);
     const mintPk = new PublicKey(mint);
-    const recipientAta = await getAssociatedTokenAddress(mintPk, recipientPk);
+    const recipientAta = await getAssociatedTokenAddress(mintPk, recipientPk, true);
 
     const preBalances = tx.meta?.preTokenBalances || [];
     const postBalances = tx.meta?.postTokenBalances || [];
@@ -653,8 +653,8 @@ export async function buildTransferTx(params: {
 
   if (params.splMint) {
     const mintPubkey = new PublicKey(params.splMint);
-    const senderAta = await getAssociatedTokenAddress(mintPubkey, senderPubkey);
-    const recipientAta = await getAssociatedTokenAddress(mintPubkey, recipientPubkey);
+    const senderAta = await getAssociatedTokenAddress(mintPubkey, senderPubkey, true);
+    const recipientAta = await getAssociatedTokenAddress(mintPubkey, recipientPubkey, true);
 
     const [senderAtaInfo, recipientAtaInfo] = await Promise.all([
       conn.getAccountInfo(senderAta, 'confirmed'),
@@ -753,7 +753,7 @@ export async function buildSwapPaymentTx(params: {
   if (!isSelfSwap) {
     const recipientPubkey = new PublicKey(params.recipient);
     const outputMintPubkey = new PublicKey(params.outputMint);
-    const recipientAta = await getAssociatedTokenAddress(outputMintPubkey, recipientPubkey);
+    const recipientAta = await getAssociatedTokenAddress(outputMintPubkey, recipientPubkey, true);
     const recipientAtaInfo = await conn.getAccountInfo(recipientAta, 'confirmed');
 
     if (!recipientAtaInfo) {

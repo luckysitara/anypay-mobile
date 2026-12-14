@@ -330,6 +330,10 @@ app.get('/api/payments/:id', async (req, res) => {
     return;
   }
 
+  if (payment.status === 'expired') {
+    clearSigCache(payment.referenceKey);
+  }
+
   // Live on-chain reference polling on server
   if (payment.status === 'pending' || payment.status === 'confirming') {
     try {
