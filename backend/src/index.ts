@@ -130,14 +130,14 @@ app.get('/api/wallet/balances', async (req, res) => {
       getLiveRates().catch(() => null),
     ]);
 
-    // First pass: price tokens by symbol from getLiveRates, or Jupiter v2 price
+    // First pass: price tokens by symbol from CoinGecko live rates, or CoinGecko Onchain batch price
     const enriched = rawTokens.map((t) => {
       const price = rates?.prices[t.symbol];
       const usdPrice =
         price?.usdPrice ??
-        t.jupUsdPrice ??
+        t.onchainUsdPrice ??
         (t.symbol === 'USDC' || t.symbol === 'USDT' ? 1.0 : 0);
-      const change24hPct = price?.change24hPct ?? t.jupChange24hPct ?? 0;
+      const change24hPct = price?.change24hPct ?? 0;
       return {
         symbol: t.symbol,
         name: t.name,
@@ -803,7 +803,7 @@ app.get('/api/tokens/trending', async (req, res) => {
   }
 });
 
-// 18. Detailed token analytics — CoinGecko (primary) + Jupiter (Solana on-chain supplement)
+// 18. Detailed token analytics — 100% CoinGecko Market + CoinGecko Onchain (Solana DEX/Security/Holders/Trades)
 app.get('/api/tokens/analytics', async (req, res) => {
   const mint = String(req.query.mint || '').trim();
   if (!mint) {
@@ -816,35 +816,20 @@ app.get('/api/tokens/analytics', async (req, res) => {
   }
 
   try {
-    // Fetch CoinGecko Market, CoinGecko Onchain (Solana DEX/Security/Holders), and Jupiter in parallel
-    const [cgDetail, cgOnchain, jupData] = await Promise.all([
+    // Fetch CoinGecko Market and CoinGecko Onchain (Solana DEX/Security/Holders/Trades) in parallel
+    const [cgDetail, cgOnchain] = await Promise.all([
       getCoinGeckoTokenDetail(mint).catch(() => null),
       getOnchainTokenAnalytics(mint).catch(() => null),
-      (async () => {
-        try {
-          const jupHeaders: Record<string, string> = { Accept: 'application/json' };
-          if (process.env.JUPITER_API_KEY) {
-            jupHeaders['x-api-key'] = process.env.JUPITER_API_KEY;
-          }
-          const jupRes = await fetch(
-            `https://api.jup.ag/tokens/v2/search?query=${encodeURIComponent(mint)}`,
-            { headers: jupHeaders, signal: AbortSignal.timeout(8000) }
-          );
-          if (!jupRes.ok) return null;
-          const list = (await jupRes.json()) as any[];
-          return list.find((t: any) => t?.id === mint) ?? null;
-        } catch { return null; }
-      })(),
     ]);
 
-    if (!cgDetail && !cgOnchain && !jupData) {
-      res.status(404).json({ error: 'Token not found on CoinGecko or Jupiter' });
+    if (!cgDetail && !cgOnchain) {
+      res.status(404).json({ error: 'Token not found on CoinGecko or CoinGecko Onchain' });
       return;
     }
 
     const analytics = {
       mint,
-      // --- CoinGecko Market data (primary source) ---
+      // --- CoinGecko Market data ---
       coingecko: cgDetail ? {
         id: cgDetail.id,
         symbol: cgDetail.symbol,
@@ -876,29 +861,8 @@ app.get('/api/tokens/analytics', async (req, res) => {
         description: cgDetail.description,
         categories: cgDetail.categories,
       } : null,
-      // --- CoinGecko Onchain API (51M+ long-tail DEX pools, GT security score, holders, trades) ---
+      // --- CoinGecko Onchain API (51M+ long-tail DEX pools, GT security score, holders, live trades) ---
       onchain: cgOnchain,
-      // --- Jupiter on-chain data (Solana-specific supplement) ---
-      jupiter: jupData ? {
-        holderCount: jupData.holderCount ?? 0,
-        liquidity: jupData.liquidity ?? 0,
-        mintAuthority: jupData.mintAuthority ?? null,
-        freezeAuthority: jupData.freezeAuthority ?? null,
-        organicScore: jupData.organicScore ?? 0,
-        organicLabel: jupData.organicScoreLabel ?? '',
-        isVerified: Boolean(jupData.isVerified),
-        tags: jupData.tags ?? [],
-        firstPool: jupData.firstPool ?? null,
-        createdAt: jupData.createdAt ?? null,
-        audit: {
-          topHoldersPercentage: jupData.audit?.topHoldersPercentage ?? null,
-          devMints: jupData.audit?.devMints ?? null,
-        },
-        stats5m: { priceChange: jupData.stats5m?.priceChange ?? 0, volume: jupData.stats5m?.volume ?? 0, buys: jupData.stats5m?.buys ?? 0, sells: jupData.stats5m?.sells ?? 0, traders: jupData.stats5m?.traders ?? 0 },
-        stats1h: { priceChange: jupData.stats1h?.priceChange ?? 0, volume: jupData.stats1h?.volume ?? 0, buys: jupData.stats1h?.buys ?? 0, sells: jupData.stats1h?.sells ?? 0, traders: jupData.stats1h?.traders ?? 0 },
-        stats6h: { priceChange: jupData.stats6h?.priceChange ?? 0, volume: jupData.stats6h?.volume ?? 0, buys: jupData.stats6h?.buys ?? 0, sells: jupData.stats6h?.sells ?? 0, traders: jupData.stats6h?.traders ?? 0 },
-        stats24h: { priceChange: jupData.stats24h?.priceChange ?? 0, volume: jupData.stats24h?.volume ?? 0, buys: jupData.stats24h?.buys ?? 0, sells: jupData.stats24h?.sells ?? 0, traders: jupData.stats24h?.traders ?? 0 },
-      } : null,
     };
 
     res.json(analytics);

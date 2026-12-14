@@ -78,12 +78,11 @@ export async function getPortfolioPnl(address: string, cluster: Cluster): Promis
     const usdPrice =
       price?.usdPrice ??
       (cp && cp.usdPrice > 0 ? cp.usdPrice : undefined) ??
-      t.jupUsdPrice ??
+      t.onchainUsdPrice ??
       (t.symbol === 'USDC' || t.symbol === 'USDT' ? 1.0 : 0);
     const change24hPct =
       price?.change24hPct ??
       (cp && cp.usdPrice > 0 ? cp.change24hPct : undefined) ??
-      t.jupChange24hPct ??
       0;
     const usdBalance = t.balance * usdPrice;
 

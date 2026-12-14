@@ -70,27 +70,18 @@ function computeVerdict(analytics: TokenAnalytics): {
   summary: string;
 } {
   const oc = analytics.onchain;
-  const jup = analytics.jupiter;
   const risks: string[] = [];
 
   if (oc?.isHoneypot === 'yes') risks.push('Flagged as potential honeypot');
-  const freezeActive =
-    oc && oc.freezeAuthority !== 'unknown'
-      ? oc.freezeAuthority === 'yes'
-      : Boolean(jup?.freezeAuthority);
-  if (freezeActive) risks.push('Freeze authority is still active');
+  if (oc?.freezeAuthority === 'yes') risks.push('Freeze authority is still active');
 
-  const liq = oc?.totalReserveUsd || jup?.liquidity || 0;
+  const liq = oc?.totalReserveUsd || 0;
   if (liq > 0 && liq < 25_000) risks.push(`Thin DEX liquidity (${fmtCompact(liq)})`);
 
-  const top10 = oc?.top10HoldersPct ?? jup?.audit?.topHoldersPercentage ?? null;
+  const top10 = oc?.top10HoldersPct ?? null;
   if (top10 != null && top10 > 65) risks.push(`Top 10 holders control ${top10.toFixed(0)}%`);
 
-  const mintActive =
-    oc && oc.mintAuthority !== 'unknown'
-      ? oc.mintAuthority === 'yes'
-      : Boolean(jup?.mintAuthority);
-  if (mintActive) risks.push('Mint authority is active');
+  if (oc?.mintAuthority === 'yes') risks.push('Mint authority is active');
 
   const gtScore = oc?.gtScore;
 
@@ -177,7 +168,7 @@ export function TokenInspectorModal({
 
       try {
         const res = await fetchTokenAnalytics(mint, overrideUrl);
-        if (!res || (!res.onchain && !res.coingecko && !res.jupiter)) {
+        if (!res || (!res.onchain && !res.coingecko)) {
           setAnalytics(null);
           setError('Token not found on CoinGecko Onchain Solana pools yet.');
         } else {
@@ -302,20 +293,19 @@ export function TokenInspectorModal({
 
   const oc = analytics?.onchain;
   const cg = analytics?.coingecko;
-  const jup = analytics?.jupiter;
 
   const symbol = oc?.symbol || cg?.symbol?.toUpperCase() || 'TOKEN';
   const name = oc?.name || cg?.name || shortenAddress(analytics?.mint || '');
   const logo = oc?.imageUrl || cg?.image || '';
   const priceUsd = oc?.priceUsd || cg?.currentPrice || 0;
   const change24h = oc?.topPool?.priceChange24h ?? cg?.priceChange24h ?? 0;
-  const liquidity = oc?.totalReserveUsd || jup?.liquidity || 0;
+  const liquidity = oc?.totalReserveUsd || 0;
   const mcap = oc?.marketCapUsd || cg?.marketCap || 0;
   const vol24h = oc?.volume24hUsd || cg?.totalVolume || 0;
-  const holders = oc?.holdersCount ?? jup?.holderCount ?? null;
-  const top10 = oc?.top10HoldersPct ?? jup?.audit?.topHoldersPercentage ?? null;
-  const buys24h = oc?.topPool?.buys24h ?? jup?.stats24h?.buys ?? 0;
-  const sells24h = oc?.topPool?.sells24h ?? jup?.stats24h?.sells ?? 0;
+  const holders = oc?.holdersCount ?? null;
+  const top10 = oc?.top10HoldersPct ?? null;
+  const buys24h = oc?.topPool?.buys24h ?? 0;
+  const sells24h = oc?.topPool?.sells24h ?? 0;
   const totalTx = buys24h + sells24h;
   const buyPct = totalTx > 0 ? Math.round((buys24h / totalTx) * 100) : 50;
 

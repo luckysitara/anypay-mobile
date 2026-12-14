@@ -444,24 +444,6 @@ export interface CoinGeckoDetail {
   categories: string[];
 }
 
-export interface JupiterOnChain {
-  holderCount: number;
-  liquidity: number;
-  mintAuthority: string | null;
-  freezeAuthority: string | null;
-  organicScore: number;
-  organicLabel: string;
-  isVerified: boolean;
-  tags: string[];
-  firstPool: string | null;
-  createdAt: string | null;
-  audit: { topHoldersPercentage: number | null; devMints: number | null };
-  stats5m: { priceChange: number; volume: number; buys: number; sells: number; traders: number };
-  stats1h: { priceChange: number; volume: number; buys: number; sells: number; traders: number };
-  stats6h: { priceChange: number; volume: number; buys: number; sells: number; traders: number };
-  stats24h: { priceChange: number; volume: number; buys: number; sells: number; traders: number };
-}
-
 export interface OnchainPoolSummary {
   address: string;
   name: string;
@@ -546,7 +528,6 @@ export interface TokenAnalytics {
   mint: string;
   coingecko: CoinGeckoDetail | null;
   onchain: CoinGeckoOnchain | null;
-  jupiter: JupiterOnChain | null;
 }
 
 export async function fetchTokenAnalytics(

@@ -867,12 +867,12 @@ export function HomeScreen() {
             style={styles.calcBanner}
           >
             <View style={styles.calcBannerLeft}>
-              <Text style={styles.calcBannerEyebrow}>LIVE COINGECKO PRO & JUPITER</Text>
+              <Text style={styles.calcBannerEyebrow}>LIVE COINGECKO ONCHAIN</Text>
               <Text style={styles.calcBannerTitle}>Crypto ↔ Fiat Calculator</Text>
               <Text style={styles.calcBannerSub}>
                 {marketPrices.SOL && activeFiatRate > 0
                   ? `1 SOL ≈ $${marketPrices.SOL.usdPrice.toFixed(2)} · 1 USDC ≈ ${selectedCurrency.symbol}${activeFiatRate.toFixed(2)}`
-                  : 'Convert SOL, USDC, BONK, JUP & WIF live'}
+                  : 'Convert SOL, USDC, SKR, BONK & WIF live'}
               </Text>
             </View>
             <View style={styles.calcBannerBtn}>

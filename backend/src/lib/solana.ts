@@ -12,6 +12,7 @@ import {
   getAssociatedTokenAddress,
 } from '@solana/spl-token';
 import { buildJupiterSwapTx, JupiterQuoteResponse } from './jupiter.js';
+import { getOnchainTokensMulti } from './coingecko.js';
 
 export type Cluster = 'devnet' | 'mainnet-beta';
 
@@ -134,19 +135,19 @@ export const KNOWN_MINTS: Record<string, KnownTokenMeta> = {
   BPxxfRCXkUVhig4HS1Lh7kZqV6SPJhzfEk4x6fVBjPCy: {
     symbol: 'BP',
     name: 'Backpack',
-    logoUri: 'https://static.datapi.jup.ag/token-icons/2336683fadbe8e29c80aa89749602226145d97673ea0f05e5e791313c3409f48.webp',
+    logoUri: 'https://coin-images.coingecko.com/coins/images/102171961/large/image_%285%29.png?1774269858',
     decimals: 9,
   },
   BPSoLzmLQn47EP5aa7jmFngRL8KC3TWAeAwXwZD8ip3P: {
     symbol: 'bpSOL',
     name: 'Backpack Staked SOL',
-    logoUri: 'https://static.datapi.jup.ag/token-icons/608a23db8160ed1a7cd6efef4b99107be4a44d6dcb51008024a93c2d8bc55237.webp',
+    logoUri: 'https://coin-images.coingecko.com/coins/images/55144/large/Group_427325356.png?1744130462',
     decimals: 9,
   },
   J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: {
     symbol: 'JitoSOL',
     name: 'Jito Staked SOL',
-    logoUri: 'https://static.datapi.jup.ag/token-icons/86932ec91f48cf380c8b694112b68ec9c18528deecfb82b11a88dadd927c2c6e.webp',
+    logoUri: 'https://coin-images.coingecko.com/coins/images/28046/large/JitoSOL_Token_Logo_Green.png?1779807693',
     decimals: 9,
   },
   mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: {
@@ -164,31 +165,17 @@ export const KNOWN_MINTS: Record<string, KnownTokenMeta> = {
   SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3: {
     symbol: 'SKR',
     name: 'Seeker',
-    logoUri: 'https://static.datapi.jup.ag/token-icons/d7608795fa6ebae8109b54b8b6b693c7376e6c8b5e17a97334344f0f1363a14d.webp',
+    logoUri: 'https://coin-images.coingecko.com/coins/images/70974/large/seeker-logo.jpg?1764922774',
     decimals: 6,
   },
   SKRzR7HrgiKwTBQCMXGrPAMzo8H7pMFNhQzAjP6irCo: {
     symbol: 'SKR',
     name: 'Seeker Genesis',
-    logoUri: 'https://arweave.net/MJrDkiJTmXMg1V6_YGcaGBit3dEbUfFCJnUbmBaRO64',
+    logoUri: 'https://coin-images.coingecko.com/coins/images/70974/large/seeker-logo.jpg?1764922774',
     decimals: 0,
     isSeekerGenesisToken: true,
   },
 };
-
-interface JupTokenMeta {
-  name: string;
-  symbol: string;
-  logoURI: string;
-  isVerified: boolean;
-  usdPrice: number;
-  change24hPct: number;
-  cachedAt: number;
-}
-
-// Per-mint cache (30 min TTL) backed by Jupiter Tokens API v2
-const jupiterMintCache = new Map<string, JupTokenMeta | null>();
-const JUPITER_MINT_TTL = 30 * 60_000;
 
 /**
  * Normalize logo URLs so Android/iOS React Native <Image> can reliably render them:
@@ -208,88 +195,6 @@ function normalizeLogoUrl(raw: unknown): string {
   // Native React Native <Image> cannot render SVG files
   if (/\.svg(\?.*)?$/i.test(url)) return '';
   return url;
-}
-
-async function fetchJupiterTokensV2(
-  mints: string[]
-): Promise<Map<string, JupTokenMeta>> {
-  const result = new Map<string, JupTokenMeta>();
-  const now = Date.now();
-  const toFetch: string[] = [];
-
-  for (const mint of mints) {
-    const cached = jupiterMintCache.get(mint);
-    if (cached !== undefined && cached !== null && now - cached.cachedAt < JUPITER_MINT_TTL) {
-      result.set(mint, cached);
-    } else if (cached === undefined) {
-      toFetch.push(mint);
-    } else if (cached === null) {
-      // Negative-cached miss for a short window; skip refetching immediately
-      continue;
-    } else {
-      toFetch.push(mint);
-    }
-  }
-
-  if (toFetch.length === 0) return result;
-
-  const apiKey = (process.env.JUPITER_API_KEY || '').trim();
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (apiKey) headers['x-api-key'] = apiKey;
-
-  // Query each mint individually — Jupiter search API doesn't support batch queries
-  // Run up to 10 in parallel to avoid rate limiting
-  const CONCURRENCY = 10;
-  for (let i = 0; i < toFetch.length; i += CONCURRENCY) {
-    const batch = toFetch.slice(i, i + CONCURRENCY);
-    await Promise.all(
-      batch.map(async (mint) => {
-        try {
-          const url = `https://api.jup.ag/tokens/v2/search?query=${encodeURIComponent(mint)}`;
-          const res = await fetch(url, {
-            headers,
-            signal: AbortSignal.timeout(6000),
-          });
-          if (!res.ok) {
-            jupiterMintCache.set(mint, null);
-            return;
-          }
-          const list = (await res.json()) as Array<{
-            id?: string;
-            symbol?: string;
-            name?: string;
-            icon?: string;
-            isVerified?: boolean;
-            usdPrice?: number;
-            stats24h?: { priceChange?: number };
-          }>;
-
-          const match = list.find((item) => item?.id === mint);
-          if (match) {
-            const meta: JupTokenMeta = {
-              name: match.name ?? '',
-              symbol: match.symbol ?? '',
-              logoURI: normalizeLogoUrl(match.icon),
-              isVerified: Boolean(match.isVerified),
-              usdPrice: typeof match.usdPrice === 'number' ? match.usdPrice : 0,
-              change24hPct:
-                typeof match.stats24h?.priceChange === 'number' ? match.stats24h.priceChange : 0,
-              cachedAt: Date.now(),
-            };
-            jupiterMintCache.set(mint, meta);
-            result.set(mint, meta);
-          } else {
-            jupiterMintCache.set(mint, null);
-          }
-        } catch {
-          jupiterMintCache.set(mint, null);
-        }
-      })
-    );
-  }
-
-  if (jupiterMintCache.size > 5000) jupiterMintCache.clear();
-  return result;
 }
 
 export function parseCluster(raw?: string): Cluster {
@@ -344,8 +249,7 @@ export async function getWalletTokenBalances(address: string, cluster: Cluster) 
     safetyStatus: 'verified_safe' | 'caution' | 'blocked';
     safetySummary: string;
     isSeekerGenesisToken: boolean;
-    jupUsdPrice?: number;
-    jupChange24hPct?: number;
+    onchainUsdPrice?: number;
   }> = [
     {
       symbol: solMeta.symbol,
@@ -395,15 +299,15 @@ export async function getWalletTokenBalances(address: string, cluster: Cluster) 
 
   for (const t of merged.values()) tokens.push(t);
 
-  // Fetch metadata for tokens without logos — Jupiter Tokens API v2 + Helius DAS in parallel
+  // Fetch metadata for tokens without logos — CoinGecko Onchain batch API + Helius DAS in parallel
   const needsMeta = tokens.filter((t) => (!t.logoUri || t.name.startsWith('Token ')) && !t.isNative);
   if (needsMeta.length > 0) {
     const mintIds = needsMeta.map((t) => t.mintAddress);
 
-    // Source 1: Jupiter Tokens API v2 (fast CDN icons + verified status + live prices)
+    // Source 1: CoinGecko Onchain /tokens/multi (official logos, verified status, live DEX prices)
     // Source 2: Helius DAS getAssetBatch (on-chain Metaplex & Token-2022 metadata + Helius CDN)
-    const [jupResult, dasResult] = await Promise.all([
-      fetchJupiterTokensV2(mintIds),
+    const [cgOnchainResult, dasResult] = await Promise.all([
+      getOnchainTokensMulti(mintIds),
       (async () => {
         const metaMap = new Map<
           string,
@@ -461,30 +365,29 @@ export async function getWalletTokenBalances(address: string, cluster: Cluster) 
       })(),
     ]);
 
-    // Apply metadata: prefer Jupiter v2 fast CDN icons first, then Helius DAS CDN/image
+    // Apply metadata: prefer CoinGecko Onchain logos first, then Helius DAS CDN/image
     const needJsonUriFetch: Array<{ token: (typeof tokens)[number]; jsonUri: string }> = [];
 
     for (const t of tokens) {
       if (t.isNative) continue;
-      const jup = jupResult.get(t.mintAddress);
+      const oc = cgOnchainResult.get(t.mintAddress);
       const das = dasResult.get(t.mintAddress);
 
       if (!t.logoUri) {
-        t.logoUri = jup?.logoURI || das?.image || '';
+        t.logoUri = normalizeLogoUrl(oc?.logoUri) || das?.image || '';
       }
       if (t.symbol === t.mintAddress.slice(0, 4).toUpperCase()) {
-        t.symbol = jup?.symbol || das?.symbol || t.symbol;
+        t.symbol = oc?.symbol || das?.symbol || t.symbol;
       }
       if (t.name.startsWith('Token ')) {
-        t.name = jup?.name || das?.name || t.name;
+        t.name = oc?.name || das?.name || t.name;
       }
-      if (jup?.isVerified && t.safetyStatus !== 'verified_safe') {
+      if (oc?.isVerified && t.safetyStatus !== 'verified_safe') {
         t.safetyStatus = 'verified_safe';
         t.safetySummary = `Verified ${t.symbol}`;
       }
-      if (jup?.usdPrice && jup.usdPrice > 0) {
-        t.jupUsdPrice = jup.usdPrice;
-        t.jupChange24hPct = jup.change24hPct;
+      if (oc?.usdPrice && oc.usdPrice > 0) {
+        t.onchainUsdPrice = oc.usdPrice;
       }
 
       if (!t.logoUri && das?.jsonUri && needJsonUriFetch.length < 12) {

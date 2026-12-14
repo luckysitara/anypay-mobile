@@ -109,7 +109,7 @@ function formatPct(n: number): string {
   return `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
 }
 
-function generateInsight(cg: any, oc: any, jup: any, symbol: string, change24h: number): string {
+function generateInsight(cg: any, oc: any, symbol: string, change24h: number): string {
   const parts: string[] = [];
   const effectiveChange = change24h || oc?.topPool?.priceChange24h || cg?.priceChange24h || 0;
 
@@ -140,9 +140,9 @@ function generateInsight(cg: any, oc: any, jup: any, symbol: string, change24h: 
     }
   }
 
-  // Prefer CoinGecko Onchain DEX activity & security signals, fall back to Jupiter
-  const buys24h = oc?.topPool?.buys24h ?? jup?.stats24h?.buys ?? 0;
-  const sells24h = oc?.topPool?.sells24h ?? jup?.stats24h?.sells ?? 0;
+  // CoinGecko Onchain DEX activity & security signals
+  const buys24h = oc?.topPool?.buys24h ?? 0;
+  const sells24h = oc?.topPool?.sells24h ?? 0;
   if (buys24h > 0 && sells24h > 0) {
     const ratio = buys24h / sells24h;
     if (ratio > 1.5) parts.push(`Strong onchain buy pressure — ${buys24h.toLocaleString()} buys vs ${sells24h.toLocaleString()} sells.`);
@@ -150,25 +150,23 @@ function generateInsight(cg: any, oc: any, jup: any, symbol: string, change24h: 
     else parts.push(`Balanced DEX flow with ${buys24h.toLocaleString()} buys and ${sells24h.toLocaleString()} sells.`);
   }
 
-  const liquidity = oc?.totalReserveUsd || jup?.liquidity || 0;
+  const liquidity = oc?.totalReserveUsd || 0;
   if (liquidity > 0 && liquidity < 50000) {
     parts.push('Low DEX liquidity — price can swing easily on small trades.');
   }
 
-  const top10Pct = oc?.top10HoldersPct ?? jup?.audit?.topHoldersPercentage ?? null;
+  const top10Pct = oc?.top10HoldersPct ?? null;
   if (top10Pct != null && top10Pct > 60) {
     parts.push(`Top 10 holders own ${top10Pct.toFixed(0)}% of supply — high concentration risk.`);
   }
 
-  const hasMintAuth = oc?.mintAuthority === 'yes' || Boolean(jup?.mintAuthority);
-  const hasFreezeAuth = oc?.freezeAuthority === 'yes' || Boolean(jup?.freezeAuthority);
   if (oc?.isHoneypot === 'yes') {
     parts.push('Warning: flagged as a potential honeypot on CoinGecko Onchain.');
   }
-  if (hasMintAuth) {
+  if (oc?.mintAuthority === 'yes') {
     parts.push('Mint authority is active — new tokens can be minted.');
   }
-  if (hasFreezeAuth) {
+  if (oc?.freezeAuthority === 'yes') {
     parts.push('Freeze authority is active — tokens can be frozen.');
   }
 
@@ -195,27 +193,21 @@ function TokenDetail({ mint, symbol, change24h, overrideUrl }: { mint: string; s
 
   const cg = data?.coingecko;
   const oc = data?.onchain;
-  const jup = data?.jupiter;
   const cgId = cg?.id || oc?.coingeckoCoinId || SYMBOL_TO_CG_ID[symbol];
   const poolAddress = !cgId ? oc?.topPool?.address : undefined;
-  const insight = !loading ? generateInsight(cg, oc, jup, symbol, change24h) : '';
+  const insight = !loading ? generateInsight(cg, oc, symbol, change24h) : '';
 
-  const liquidity = oc?.totalReserveUsd || jup?.liquidity || 0;
-  const liquiditySource = oc?.totalReserveUsd ? 'CG Onchain' : 'Jupiter';
-  const holderCount = oc?.holdersCount ?? jup?.holderCount ?? 0;
-  const holderSource = oc?.holdersCount != null ? 'CG Onchain' : 'Jupiter';
-  const top10Pct = oc?.top10HoldersPct ?? jup?.audit?.topHoldersPercentage ?? null;
-  const top10Source = oc?.top10HoldersPct != null ? 'CG Onchain' : 'Jupiter';
-  const buys24h = oc?.topPool?.buys24h ?? jup?.stats24h?.buys ?? 0;
-  const sells24h = oc?.topPool?.sells24h ?? jup?.stats24h?.sells ?? 0;
-  const traders24h = oc?.topPool?.uniqueTraders24h ?? jup?.stats24h?.traders ?? 0;
-  const txSource = oc?.topPool ? 'CG Onchain' : 'Jupiter';
-  const mintAuthKnown = (oc && oc.mintAuthority !== 'unknown') || Boolean(jup);
-  const mintAuthActive = oc && oc.mintAuthority !== 'unknown' ? oc.mintAuthority === 'yes' : Boolean(jup?.mintAuthority);
-  const freezeAuthKnown = (oc && oc.freezeAuthority !== 'unknown') || Boolean(jup);
-  const freezeAuthActive = oc && oc.freezeAuthority !== 'unknown' ? oc.freezeAuthority === 'yes' : Boolean(jup?.freezeAuthority);
-  const authSource = oc && oc.mintAuthority !== 'unknown' ? 'CG Onchain' : 'Jupiter';
-  const firstPoolDate = oc?.topPool?.poolCreatedAt || jup?.firstPool;
+  const liquidity = oc?.totalReserveUsd || 0;
+  const holderCount = oc?.holdersCount ?? 0;
+  const top10Pct = oc?.top10HoldersPct ?? null;
+  const buys24h = oc?.topPool?.buys24h ?? 0;
+  const sells24h = oc?.topPool?.sells24h ?? 0;
+  const traders24h = oc?.topPool?.uniqueTraders24h ?? 0;
+  const mintAuthKnown = Boolean(oc && oc.mintAuthority !== 'unknown');
+  const mintAuthActive = oc?.mintAuthority === 'yes';
+  const freezeAuthKnown = Boolean(oc && oc.freezeAuthority !== 'unknown');
+  const freezeAuthActive = oc?.freezeAuthority === 'yes';
+  const firstPoolDate = oc?.topPool?.poolCreatedAt;
 
   return (
     <View style={st.detail}>
@@ -246,8 +238,8 @@ function TokenDetail({ mint, symbol, change24h, overrideUrl }: { mint: string; s
         </View>
       )}
 
-      {/* Key Metrics */}
-      {!loading && (cg || oc || jup) ? (
+      {/* Key Metrics — 100% CoinGecko & CoinGecko Onchain */}
+      {!loading && (cg || oc) ? (
         <View style={st.metricsGrid}>
           {oc?.gtScore != null ? (
             <Metric
@@ -271,8 +263,8 @@ function TokenDetail({ mint, symbol, change24h, overrideUrl }: { mint: string; s
               source={cg?.totalVolume ? 'CoinGecko' : 'CG Onchain'}
             />
           ) : null}
-          {liquidity > 0 ? <Metric label="DEX Liquidity" value={formatCompact(liquidity)} source={liquiditySource} /> : null}
-          {holderCount > 0 ? <Metric label="Holders" value={holderCount.toLocaleString()} source={holderSource} /> : null}
+          {liquidity > 0 ? <Metric label="DEX Liquidity" value={formatCompact(liquidity)} source="CG Onchain" /> : null}
+          {holderCount > 0 ? <Metric label="Holders" value={holderCount.toLocaleString()} source="CG Onchain" /> : null}
           {cg?.fdv || oc?.fdvUsd ? (
             <Metric
               label="FDV"
@@ -300,7 +292,7 @@ function TokenDetail({ mint, symbol, change24h, overrideUrl }: { mint: string; s
               label="Top 10 Holders"
               value={`${top10Pct.toFixed(1)}%`}
               color={top10Pct > 60 ? Colors.red : top10Pct > 40 ? '#D97706' : Colors.green}
-              source={top10Source}
+              source="CG Onchain"
             />
           ) : null}
           {mintAuthKnown ? (
@@ -308,7 +300,7 @@ function TokenDetail({ mint, symbol, change24h, overrideUrl }: { mint: string; s
               label="Mint Auth."
               value={mintAuthActive ? 'Active' : 'Revoked'}
               color={mintAuthActive ? '#D97706' : Colors.green}
-              source={authSource}
+              source="CG Onchain"
             />
           ) : null}
           {freezeAuthKnown ? (
@@ -316,16 +308,16 @@ function TokenDetail({ mint, symbol, change24h, overrideUrl }: { mint: string; s
               label="Freeze Auth."
               value={freezeAuthActive ? 'Active' : 'Revoked'}
               color={freezeAuthActive ? Colors.red : Colors.green}
-              source={authSource}
+              source="CG Onchain"
             />
           ) : null}
 
           {/* Buy/Sell pressure */}
           {buys24h > 0 || sells24h > 0 ? (
             <>
-              <Metric label="24h Buys" value={buys24h.toLocaleString()} color={Colors.green} source={txSource} />
-              <Metric label="24h Sells" value={sells24h.toLocaleString()} color={Colors.red} source={txSource} />
-              {traders24h > 0 ? <Metric label="24h Traders" value={traders24h.toLocaleString()} source={txSource} /> : null}
+              <Metric label="24h Buys" value={buys24h.toLocaleString()} color={Colors.green} source="CG Onchain" />
+              <Metric label="24h Sells" value={sells24h.toLocaleString()} color={Colors.red} source="CG Onchain" />
+              {traders24h > 0 ? <Metric label="24h Traders" value={traders24h.toLocaleString()} source="CG Onchain" /> : null}
             </>
           ) : null}
 
@@ -344,18 +336,11 @@ function TokenDetail({ mint, symbol, change24h, overrideUrl }: { mint: string; s
       ) : null}
 
       {/* Tags / Categories */}
-      {cg?.categories?.length ? (
+      {cg?.categories?.length || oc?.gtVerified ? (
         <View style={st.tagsRow}>
           {oc?.gtVerified ? <View style={[st.tag, { backgroundColor: Colors.emeraldBg }]}><Text style={[st.tagText, { color: Colors.green }]}>GT Verified</Text></View> : null}
-          {cg.categories.slice(0, 4).map((c: string) => (
+          {(cg?.categories ?? []).slice(0, 4).map((c: string) => (
             <View key={c} style={st.tag}><Text style={st.tagText}>{c}</Text></View>
-          ))}
-        </View>
-      ) : jup?.tags?.length ? (
-        <View style={st.tagsRow}>
-          {oc?.gtVerified || jup.isVerified ? <View style={[st.tag, { backgroundColor: Colors.emeraldBg }]}><Text style={[st.tagText, { color: Colors.green }]}>Verified</Text></View> : null}
-          {jup.tags.filter((t: string) => t !== 'verified').slice(0, 3).map((t: string) => (
-            <View key={t} style={st.tag}><Text style={st.tagText}>{t}</Text></View>
           ))}
         </View>
       ) : null}

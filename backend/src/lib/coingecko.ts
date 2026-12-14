@@ -106,9 +106,9 @@ export async function getLiveRates(forceRefresh = false): Promise<LiveRatesPaylo
     };
   }
 
-  // Fetch SKR (Solana Mobile Seeker) live price from CoinGecko Onchain API (with Jupiter fallback)
+  // Fetch SKR (Solana Mobile Seeker) live price purely from CoinGecko Onchain API
   const SKR_MINT = 'SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3';
-  const SKR_FALLBACK_LOGO =
+  const SKR_LOGO =
     'https://coin-images.coingecko.com/coins/images/70974/large/seeker-logo.jpg?1764922774';
   try {
     const onchainPrices = await getOnchainTokenPrices([SKR_MINT]);
@@ -118,32 +118,8 @@ export async function getLiveRates(forceRefresh = false): Promise<LiveRatesPaylo
         symbol: 'SKR',
         usdPrice: skrOnchain.usdPrice,
         change24hPct: skrOnchain.change24hPct,
-        logoUri: SKR_FALLBACK_LOGO,
+        logoUri: SKR_LOGO,
       };
-    } else {
-      const jupHeaders: Record<string, string> = { Accept: 'application/json' };
-      if (process.env.JUPITER_API_KEY) {
-        jupHeaders['x-api-key'] = process.env.JUPITER_API_KEY;
-      }
-      const jupRes = await fetch(
-        `https://api.jup.ag/tokens/v2/search?query=${encodeURIComponent(SKR_MINT)}`,
-        { headers: jupHeaders, signal: AbortSignal.timeout(6000) }
-      );
-      if (jupRes.ok) {
-        const jupList = (await jupRes.json()) as any[];
-        const skrData = jupList.find((t: any) => t?.id === SKR_MINT);
-        if (typeof skrData?.usdPrice === 'number' && skrData.usdPrice > 0) {
-          prices['SKR'] = {
-            symbol: 'SKR',
-            usdPrice: skrData.usdPrice,
-            change24hPct:
-              typeof skrData?.stats24h?.priceChange === 'number'
-                ? skrData.stats24h.priceChange
-                : 0,
-            logoUri: skrData.icon || SKR_FALLBACK_LOGO,
-          };
-        }
-      }
     }
   } catch {}
 
@@ -284,6 +260,82 @@ export async function getOnchainTokenPrices(
   }
 
   return out;
+}
+
+// Batch token metadata & logos via CoinGecko Onchain (/onchain/networks/solana/tokens/multi/{addresses})
+export interface OnchainTokenMeta {
+  address: string;
+  name: string;
+  symbol: string;
+  logoUri: string;
+  isVerified: boolean;
+  usdPrice: number;
+  cachedAt: number;
+}
+
+const onchainTokenMetaCache = new Map<string, OnchainTokenMeta | null>();
+const ONCHAIN_META_TTL = 30 * 60_000;
+
+export async function getOnchainTokensMulti(
+  mintAddresses: string[]
+): Promise<Map<string, OnchainTokenMeta>> {
+  const result = new Map<string, OnchainTokenMeta>();
+  if (mintAddresses.length === 0) return result;
+
+  const now = Date.now();
+  const toFetch: string[] = [];
+
+  for (const mint of mintAddresses) {
+    const cached = onchainTokenMetaCache.get(mint);
+    if (cached && now - cached.cachedAt < ONCHAIN_META_TTL) {
+      result.set(mint, cached);
+    } else if (cached === undefined) {
+      toFetch.push(mint);
+    }
+  }
+
+  if (toFetch.length === 0) return result;
+
+  const { baseUrl, headers } = getConfig();
+  for (let i = 0; i < toFetch.length; i += 30) {
+    const batch = toFetch.slice(i, i + 30);
+    const url = `${baseUrl}/onchain/networks/solana/tokens/multi/${batch.join(',')}`;
+    try {
+      const res = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+      if (!res.ok) continue;
+      const json = (await res.json()) as any;
+      const items: any[] = json?.data ?? [];
+      const found = new Set<string>();
+
+      for (const item of items) {
+        const a = item?.attributes;
+        const addr: string = a?.address ?? '';
+        if (!addr) continue;
+        found.add(addr);
+        const img = typeof a.image_url === 'string' && a.image_url !== 'missing.png' ? a.image_url : '';
+        const meta: OnchainTokenMeta = {
+          address: addr,
+          name: String(a.name ?? '').trim(),
+          symbol: String(a.symbol ?? '').trim(),
+          logoUri: img.startsWith('http') ? img : '',
+          isVerified: Boolean(a.coingecko_coin_id),
+          usdPrice: parseFloat(a.price_usd ?? '0') || 0,
+          cachedAt: Date.now(),
+        };
+        onchainTokenMetaCache.set(addr, meta);
+        result.set(addr, meta);
+      }
+
+      for (const m of batch) {
+        if (!found.has(m)) onchainTokenMetaCache.set(m, null);
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  if (onchainTokenMetaCache.size > 5000) onchainTokenMetaCache.clear();
+  return result;
 }
 
 export interface OnchainPoolSummary {

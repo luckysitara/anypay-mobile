@@ -27,7 +27,7 @@ import {
 } from '../services/api';
 import type { AlertType } from '../types';
 
-export const CALCULATOR_SYMBOLS = ['SOL', 'USDC', 'USDT', 'BONK', 'JUP', 'WIF'] as const;
+export const CALCULATOR_SYMBOLS = ['SOL', 'USDC', 'USDT', 'SKR', 'BONK', 'WIF'] as const;
 
 interface AppState {
   walletSession: WalletSession;
