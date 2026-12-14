@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
-import { getLiveRates } from './lib/coingecko.js';
+import { getLiveRates, getTokenPricesByContract } from './lib/coingecko.js';
 import { getJupiterQuote } from './lib/jupiter.js';
 import {
   USDC_MINT_BY_CLUSTER,
@@ -122,6 +122,7 @@ app.get('/api/wallet/balances', async (req, res) => {
       getLiveRates().catch(() => null),
     ]);
 
+    // First pass: price tokens by symbol from getLiveRates
     const enriched = rawTokens.map((t) => {
       const price = rates?.prices[t.symbol];
       const usdPrice =
@@ -133,6 +134,22 @@ app.get('/api/wallet/balances', async (req, res) => {
         change24hPct: price?.change24hPct ?? 0,
       };
     });
+
+    // Second pass: for tokens still at $0, look up by contract address via CoinGecko
+    const unpricedMints = enriched
+      .filter((t) => t.usdPrice === 0 && !t.isNative && t.balance > 0)
+      .map((t) => t.mintAddress);
+
+    if (unpricedMints.length > 0) {
+      const contractPrices = await getTokenPricesByContract(unpricedMints).catch(() => ({}));
+      for (const t of enriched) {
+        if (t.usdPrice === 0 && contractPrices[t.mintAddress]) {
+          t.usdPrice = contractPrices[t.mintAddress].usdPrice;
+          t.usdBalance = t.balance * t.usdPrice;
+          t.change24hPct = contractPrices[t.mintAddress].change24hPct;
+        }
+      }
+    }
 
     res.json({
       address,

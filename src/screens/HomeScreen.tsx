@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -14,6 +14,8 @@ import {
   Linking,
   KeyboardAvoidingView,
   Platform,
+  Animated,
+  Dimensions,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Clipboard from 'expo-clipboard';
@@ -361,15 +363,56 @@ export function HomeScreen() {
     Linking.openURL(getExplorerAddressUrl(walletSession.publicKeyBase58, settings.cluster));
   };
 
+  const [showAllAssets, setShowAllAssets] = useState(false);
+
   const featuredMarkets = useMemo(() => {
-    return ['SOL', 'USDC', 'JUP', 'BONK', 'WIF']
-      .map((sym) => ({
+    const LOGO_MAP: Record<string, string> = {
+      SOL: 'https://assets.coingecko.com/coins/images/4128/small/solana.png',
+      USDC: 'https://assets.coingecko.com/coins/images/6319/small/usdc.png',
+      USDT: 'https://assets.coingecko.com/coins/images/325/small/Tether.png',
+      JUP: 'https://assets.coingecko.com/coins/images/34188/small/jup.png',
+      BONK: 'https://assets.coingecko.com/coins/images/28600/small/bonk.jpg',
+      WIF: 'https://assets.coingecko.com/coins/images/33566/small/dogwifhat.jpg',
+      RAY: 'https://assets.coingecko.com/coins/images/13928/small/PSigc4ie_400x400.jpg',
+      PYTH: 'https://assets.coingecko.com/coins/images/31924/small/pyth.png',
+      RNDR: 'https://assets.coingecko.com/coins/images/11636/small/rndr.png',
+      HNT: 'https://assets.coingecko.com/coins/images/4284/small/Helium_HNT.png',
+      JITO: 'https://assets.coingecko.com/coins/images/33228/small/jto.png',
+      W: 'https://assets.coingecko.com/coins/images/35087/small/womrhole_logo_full_color_rgb_2000px_72ppi_fb766ac85a.png',
+      ORCA: 'https://assets.coingecko.com/coins/images/17547/small/Orca_Logo.png',
+      FIDA: 'https://assets.coingecko.com/coins/images/13395/small/bonfida.png',
+      MNDE: 'https://assets.coingecko.com/coins/images/18867/small/MNDE.png',
+    };
+    const all = Object.entries(marketPrices)
+      .filter(([, data]) => data && data.usdPrice > 0)
+      .map(([sym, data]) => ({
         symbol: sym,
-        usdPrice: marketPrices[sym]?.usdPrice ?? 0,
-        change24hPct: marketPrices[sym]?.change24hPct ?? 0,
-      }))
-      .filter((m) => m.usdPrice > 0);
+        usdPrice: data!.usdPrice,
+        change24hPct: data!.change24hPct ?? 0,
+        logoUri: (data as any)?.logoUri || LOGO_MAP[sym] || '',
+      }));
+    all.sort((a, b) => Math.abs(b.change24hPct) - Math.abs(a.change24hPct));
+    return all;
   }, [marketPrices]);
+
+  const tickerAnim = useRef(new Animated.Value(0)).current;
+  const tickerItemWidth = 150;
+  const tickerContentWidth = featuredMarkets.length * tickerItemWidth;
+
+  useEffect(() => {
+    if (featuredMarkets.length === 0) return;
+    const totalWidth = tickerContentWidth;
+    tickerAnim.setValue(0);
+    const anim = Animated.loop(
+      Animated.timing(tickerAnim, {
+        toValue: -totalWidth,
+        duration: featuredMarkets.length * 3500,
+        useNativeDriver: true,
+      })
+    );
+    anim.start();
+    return () => anim.stop();
+  }, [featuredMarkets.length, tickerContentWidth]);
 
   return (
     <View style={styles.root}>
@@ -396,6 +439,51 @@ export function HomeScreen() {
             >
               <Text style={styles.retryPillText}>Retry</Text>
             </Pressable>
+          </View>
+        ) : null}
+
+        {/* Live Solana Market Ticker — Powered by CoinGecko */}
+        {featuredMarkets.length > 0 ? (
+          <View style={styles.tickerSection}>
+            <View style={styles.tickerLabelRow}>
+              <TrendingUpIcon size={14} color={Colors.emeraldDark} />
+              <Text style={styles.tickerLabel}>Live Solana Markets</Text>
+              <CoinGeckoAttribution sourceStatus={rates.sourceLabel} />
+            </View>
+            <View style={styles.tickerContainer}>
+              <Animated.View
+                style={[
+                  styles.tickerTrack,
+                  { transform: [{ translateX: tickerAnim }] },
+                ]}
+              >
+                {[...featuredMarkets, ...featuredMarkets].map((m, i) => {
+                  const up = m.change24hPct >= 0;
+                  return (
+                    <Pressable
+                      key={`${m.symbol}-${i}`}
+                      onPress={() => navigation.navigate('Convert')}
+                      style={styles.tickerItem}
+                    >
+                      <TokenBadge symbol={m.symbol} logoUri={m.logoUri} size={32} />
+                      <View style={styles.tickerInfo}>
+                        <View style={styles.tickerNameRow}>
+                          <Text style={styles.tickerSymbol}>{m.symbol}</Text>
+                          <View style={[styles.tickerDeltaPill, { backgroundColor: up ? Colors.emeraldBg : 'rgba(224,62,69,0.10)' }]}>
+                            <Text style={[styles.tickerDelta, { color: up ? Colors.green : Colors.red }]}>
+                              {up ? '▲' : '▼'}{Math.abs(m.change24hPct).toFixed(1)}%
+                            </Text>
+                          </View>
+                        </View>
+                        <Text style={styles.tickerPrice}>
+                          ${m.usdPrice < 0.01 ? m.usdPrice.toFixed(6) : m.usdPrice < 1 ? m.usdPrice.toFixed(4) : m.usdPrice.toFixed(2)}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </Animated.View>
+            </View>
           </View>
         ) : null}
 
@@ -838,45 +926,61 @@ export function HomeScreen() {
             </View>
 
             {sortedTokens.length > 0 ? (
-              <View style={styles.listCard}>
-                {sortedTokens.map((t, idx) => {
-                  const up = t.change24hPct >= 0;
-                  return (
-                    <Pressable
-                      key={t.mintAddress}
-                      onPress={() => openSendModal(t)}
-                      style={({ pressed }) => [
-                        styles.assetRow,
-                        idx > 0 && styles.rowBorder,
-                        pressed && { opacity: 0.78 },
-                      ]}
-                    >
-                      <TokenBadge symbol={t.symbol} logoUri={t.logoUri} size={40} />
-                      <View style={styles.assetInfo}>
-                        <Text style={styles.assetSymbol}>{t.symbol}</Text>
-                        <Text style={styles.assetBalance}>
-                          {hideBalances ? '••••' : `${formatTokenQty(t.balance)} ${t.symbol}`}
-                        </Text>
-                      </View>
-                      <View style={styles.assetRight}>
-                        <Text style={styles.assetUsd}>
-                          {hideBalances
-                            ? '••••'
-                            : `$${t.usdBalance > 0 && t.usdBalance < 0.01 ? t.usdBalance.toFixed(4) : t.usdBalance.toFixed(2)}`}
-                        </Text>
-                        {t.usdPrice > 0 ? (
-                          <Text style={[styles.assetDelta, { color: up ? Colors.green : Colors.red }]}>
-                            {up ? '+' : ''}
-                            {t.change24hPct.toFixed(1)}%
+              <>
+                <View style={styles.listCard}>
+                  {(showAllAssets ? sortedTokens : sortedTokens.slice(0, 3)).map((t, idx) => {
+                    const up = t.change24hPct >= 0;
+                    return (
+                      <Pressable
+                        key={t.mintAddress}
+                        onPress={() => openSendModal(t)}
+                        style={({ pressed }) => [
+                          styles.assetRow,
+                          idx > 0 && styles.rowBorder,
+                          pressed && { opacity: 0.78 },
+                        ]}
+                      >
+                        <TokenBadge symbol={t.symbol} logoUri={t.logoUri} size={40} />
+                        <View style={styles.assetInfo}>
+                          <Text style={styles.assetSymbol}>{t.symbol}</Text>
+                          <Text style={styles.assetBalance}>
+                            {hideBalances ? '••••' : `${formatTokenQty(t.balance)} ${t.symbol}`}
                           </Text>
-                        ) : (
-                          <Text style={styles.assetBalance}>{t.name}</Text>
-                        )}
-                      </View>
-                    </Pressable>
-                  );
-                })}
-              </View>
+                        </View>
+                        <View style={styles.assetRight}>
+                          <Text style={styles.assetUsd}>
+                            {hideBalances
+                              ? '••••'
+                              : `$${t.usdBalance > 0 && t.usdBalance < 0.01 ? t.usdBalance.toFixed(4) : t.usdBalance.toFixed(2)}`}
+                          </Text>
+                          {t.usdPrice > 0 ? (
+                            <Text style={[styles.assetDelta, { color: up ? Colors.green : Colors.red }]}>
+                              {up ? '+' : ''}
+                              {t.change24hPct.toFixed(1)}%
+                            </Text>
+                          ) : (
+                            <Text style={styles.assetBalance}>{t.name}</Text>
+                          )}
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                {sortedTokens.length > 3 ? (
+                  <Pressable
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setShowAllAssets(!showAllAssets);
+                    }}
+                    style={({ pressed }) => [styles.seeAllBtn, pressed && { opacity: 0.7 }]}
+                  >
+                    <Text style={styles.seeAllText}>
+                      {showAllAssets ? 'Show Less' : `See All ${sortedTokens.length} Assets`}
+                    </Text>
+                    <ChevronRightIcon size={14} color={Colors.emeraldDark} />
+                  </Pressable>
+                ) : null}
+              </>
             ) : (
               <View style={styles.emptyBox}>
                 <Text style={styles.emptyBoxText}>
@@ -889,42 +993,6 @@ export function HomeScreen() {
           </View>
         ) : null}
 
-        {/* Live Market Rates */}
-        {featuredMarkets.length > 0 ? (
-          <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>Live Market Rates</Text>
-              <CoinGeckoAttribution sourceStatus={rates.sourceLabel} />
-            </View>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.marketStrip}
-            >
-              {featuredMarkets.map((m) => {
-                const up = m.change24hPct >= 0;
-                return (
-                  <Pressable
-                    key={m.symbol}
-                    onPress={() => navigation.navigate('Convert')}
-                    style={({ pressed }) => [styles.marketCard, pressed && { opacity: 0.8 }]}
-                  >
-                    <View style={styles.marketTop}>
-                      <Text style={styles.marketSymbol}>{m.symbol}</Text>
-                      <Text style={[styles.marketDelta, { color: up ? Colors.green : Colors.red }]}>
-                        {up ? '+' : ''}
-                        {m.change24hPct.toFixed(1)}%
-                      </Text>
-                    </View>
-                    <Text style={styles.marketPrice}>
-                      ${m.usdPrice < 0.01 ? m.usdPrice.toFixed(6) : m.usdPrice.toFixed(2)}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-          </View>
-        ) : null}
 
         {/* Price Alerts Section */}
         {walletSession.connected ? (
@@ -1580,22 +1648,60 @@ const styles = StyleSheet.create({
   },
   emptyBoxText: { fontFamily: Fonts.regular, fontSize: 13, color: Colors.textSecondary, textAlign: 'center' },
 
-  marketStrip: { gap: 10 },
-  marketCard: {
+  tickerSection: { gap: 6 },
+  tickerLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 2,
+  },
+  tickerLabel: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.emeraldDark, flex: 1 },
+  tickerContainer: {
+    overflow: 'hidden',
+    borderRadius: 18,
     backgroundColor: Colors.bgCard,
-    borderRadius: 16,
     borderWidth: 1,
     borderColor: Colors.border,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    minWidth: 118,
-    gap: 6,
-    ...Shadows.soft,
+    height: 64,
+    justifyContent: 'center',
+    ...Shadows.medium,
   },
-  marketTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
-  marketSymbol: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.textPrimary },
-  marketDelta: { fontFamily: Fonts.semiBold, fontSize: 11 },
-  marketPrice: { fontFamily: Fonts.monoBold, fontSize: 13, color: Colors.textSecondary },
+  tickerTrack: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  tickerItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    width: 150,
+    paddingHorizontal: 10,
+    gap: 10,
+  },
+  tickerInfo: { flex: 1, gap: 2 },
+  tickerNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  tickerSymbol: { fontFamily: Fonts.bold, fontSize: 14, color: Colors.textPrimary },
+  tickerPrice: { fontFamily: Fonts.monoBold, fontSize: 13, color: Colors.textSecondary },
+  tickerDeltaPill: {
+    borderRadius: 999,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  tickerDelta: { fontFamily: Fonts.bold, fontSize: 10 },
+
+  seeAllBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingVertical: 10,
+    backgroundColor: Colors.emeraldBg,
+    borderRadius: 14,
+  },
+  seeAllText: { fontFamily: Fonts.semiBold, fontSize: 13, color: Colors.emeraldDark },
 
   // Modals (Light Mode)
   modalBackdrop: {

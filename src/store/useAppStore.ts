@@ -372,7 +372,14 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: 'anypay-mobile-storage-v3',
+      version: 1,
       storage: createJSONStorage(() => AsyncStorage),
+      migrate: (persisted: any, version: number) => {
+        if (version < 1 && persisted?.settings?.backendBaseUrl?.includes('138.197.125.251')) {
+          persisted.settings.backendBaseUrl = '';
+        }
+        return persisted;
+      },
       partialize: (state) => ({
         settings: state.settings,
         payments: state.payments,

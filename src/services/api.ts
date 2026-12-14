@@ -14,7 +14,8 @@ const DEFAULT_TIMEOUT = 15_000;
 const ENV_API_BASE_URL = (process.env.EXPO_PUBLIC_API_BASE_URL || 'https://anypay.kikhaus.com').trim();
 
 export function resolveApiBaseUrl(overrideUrl?: string): string {
-  const candidate = overrideUrl?.trim() || ENV_API_BASE_URL;
+  const trimmed = overrideUrl?.trim();
+  const candidate = (trimmed && !trimmed.includes('138.197.125.251')) ? trimmed : ENV_API_BASE_URL;
   return candidate.replace(/\/+$/, '');
 }
 
@@ -39,6 +40,7 @@ export interface TokenPriceData {
   symbol: string;
   usdPrice: number;
   change24hPct: number;
+  logoUri?: string;
 }
 
 export interface RatesResponse {
