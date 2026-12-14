@@ -20,6 +20,7 @@ import {
   getConnection,
   getWalletActivity,
   getWalletTokenBalances,
+  resolveSkrDomain,
   isValidAddress,
   parseCluster,
   submitAndConfirmSignedTx,
@@ -125,9 +126,10 @@ app.get('/api/wallet/balances', async (req, res) => {
   }
 
   try {
-    const [rawTokens, rates] = await Promise.all([
+    const [rawTokens, rates, skrDomain] = await Promise.all([
       getWalletTokenBalances(address, cluster),
       getLiveRates().catch(() => null),
+      resolveSkrDomain(address, cluster).catch(() => null),
     ]);
 
     // First pass: price tokens by symbol from CoinGecko live rates, or CoinGecko Onchain batch price
@@ -177,12 +179,25 @@ app.get('/api/wallet/balances', async (req, res) => {
       address,
       cluster,
       hasSeekerGenesisToken: enriched.some((t) => t.isSeekerGenesisToken),
+      skrDomain,
       tokens: enriched,
       rates: rates ?? undefined,
     });
   } catch (err: any) {
     res.status(502).json({ error: err?.message || 'Failed to fetch balances from Solana RPC' });
   }
+});
+
+// 3b. Resolve Seeker .skr username for a Solana wallet address
+app.get('/api/wallet/skr', async (req, res) => {
+  const address = String(req.query.address || '').trim();
+  const cluster = parseCluster(String(req.query.cluster || 'mainnet-beta'));
+  if (!isValidAddress(address)) {
+    res.status(400).json({ error: 'Invalid Solana wallet address' });
+    return;
+  }
+  const skrDomain = await resolveSkrDomain(address, cluster);
+  res.json({ address, cluster, skrDomain });
 });
 
 // 4. Wallet recent on-chain signatures

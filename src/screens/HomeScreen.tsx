@@ -524,7 +524,7 @@ export function HomeScreen() {
                 ) : (
                   <EyeIcon size={15} color={Colors.onEmeraldSecondary} />
                 )}
-                {walletSession.hasSeekerGenesisToken ? (
+                {walletSession.skrDomain || walletSession.hasSeekerGenesisToken ? (
                   <View
                     style={{
                       backgroundColor: 'rgba(20, 241, 149, 0.25)',
@@ -535,7 +535,7 @@ export function HomeScreen() {
                     }}
                   >
                     <Text style={{ fontFamily: Fonts.bold, fontSize: 10, color: '#FFFFFF' }}>
-                      Seeker Genesis
+                      {walletSession.skrDomain || 'Seeker Genesis'}
                     </Text>
                   </View>
                 ) : null}

@@ -102,7 +102,11 @@ export function SettingsScreen({ onClose }: Props) {
                     <Text style={styles.walletName}>
                       {walletSession.walletLabel || 'Solana Wallet'}
                     </Text>
-                    {walletSession.hasSeekerGenesisToken ? (
+                    {walletSession.skrDomain ? (
+                      <View style={styles.seekerPill}>
+                        <Text style={styles.seekerPillText}>{walletSession.skrDomain}</Text>
+                      </View>
+                    ) : walletSession.hasSeekerGenesisToken ? (
                       <View style={styles.seekerPill}>
                         <Text style={styles.seekerPillText}>Seeker</Text>
                       </View>

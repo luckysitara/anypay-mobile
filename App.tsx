@@ -89,9 +89,11 @@ function TopBar() {
   const greetingText = hasCustomName
     ? `Hi, ${trimmedName}`
     : walletSession.connected
-      ? walletSession.hasSeekerGenesisToken
-        ? 'Hi, Seeker'
-        : `Hi, ${shortenAddress(walletSession.publicKeyBase58, 4)}`
+      ? walletSession.skrDomain
+        ? `Hi, ${walletSession.skrDomain}`
+        : walletSession.hasSeekerGenesisToken
+          ? 'Hi, Seeker'
+          : `Hi, ${shortenAddress(walletSession.publicKeyBase58, 4)}`
       : 'AnyPay';
 
   return (

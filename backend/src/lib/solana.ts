@@ -13,6 +13,7 @@ import {
 } from '@solana/spl-token';
 import { buildJupiterSwapTx, JupiterQuoteResponse } from './jupiter.js';
 import { getOnchainTokensMulti } from './coingecko.js';
+import { TldParser } from '@onsol/tldparser';
 
 export type Cluster = 'devnet' | 'mainnet-beta';
 
@@ -223,6 +224,50 @@ export function isValidAddress(addr: string): boolean {
 
 export function generateReferenceKey(): string {
   return Keypair.generate().publicKey.toBase58();
+}
+
+// Per-wallet cache (15 min TTL) for Solana Mobile Seeker (.skr) reverse lookup via AllDomains
+const skrDomainCache = new Map<string, { domain: string | null; at: number }>();
+const SKR_CACHE_TTL = 15 * 60_000;
+
+export async function resolveSkrDomain(
+  address: string,
+  cluster: Cluster
+): Promise<string | null> {
+  if (cluster !== 'mainnet-beta' || !isValidAddress(address)) return null;
+
+  const cached = skrDomainCache.get(address);
+  if (cached && Date.now() - cached.at < SKR_CACHE_TTL) return cached.domain;
+
+  try {
+    const conn = getConnection('mainnet-beta');
+    const parser = new TldParser(conn);
+    const owner = new PublicKey(address);
+
+    // Check primary main domain first; if it's a .skr domain use it directly
+    const main = await parser.getMainDomain(owner).catch(() => null);
+    if (main && typeof (main as any).domain === 'string' && (main as any).domain.endsWith('.skr')) {
+      const dom = String((main as any).domain).toLowerCase();
+      skrDomainCache.set(address, { domain: dom, at: Date.now() });
+      return dom;
+    }
+
+    // Otherwise reverse-lookup all .skr domains owned by this wallet
+    const domains = await parser.getParsedAllUserDomainsFromTld(owner, 'skr');
+    const first = Array.isArray(domains)
+      ? domains
+          .map((d: any) => (typeof d === 'string' ? d : d?.domain))
+          .filter((d): d is string => typeof d === 'string' && d.length > 0)
+          .sort()[0] ?? null
+      : null;
+
+    const normalized = first ? (first.endsWith('.skr') ? first : `${first}.skr`).toLowerCase() : null;
+    if (skrDomainCache.size > 2000) skrDomainCache.clear();
+    skrDomainCache.set(address, { domain: normalized, at: Date.now() });
+    return normalized;
+  } catch {
+    return null;
+  }
 }
 
 export async function getWalletTokenBalances(address: string, cluster: Cluster) {

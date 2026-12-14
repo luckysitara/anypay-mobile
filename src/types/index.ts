@@ -77,6 +77,7 @@ export interface WalletSession {
   authToken: string;
   sessionExpiresAtMillis: number;
   hasSeekerGenesisToken: boolean;
+  skrDomain?: string | null;
 }
 
 export interface RateSnapshot {

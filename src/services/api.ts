@@ -135,6 +135,7 @@ export async function fetchWalletBalances(
 ): Promise<{
   tokens: WalletToken[];
   hasSeekerGenesisToken: boolean;
+  skrDomain: string | null;
   rates?: RateSnapshot;
   prices?: Record<string, TokenPriceData>;
 }> {
@@ -146,6 +147,7 @@ export async function fetchWalletBalances(
     return {
       tokens: data.tokens ?? [],
       hasSeekerGenesisToken: Boolean(data.hasSeekerGenesisToken),
+      skrDomain: typeof data.skrDomain === 'string' && data.skrDomain ? data.skrDomain : null,
       rates: data.rates
         ? {
             ratesPerUsdc: data.rates.ratesPerUsdc || {},

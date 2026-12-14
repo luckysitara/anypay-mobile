@@ -96,6 +96,7 @@ const defaultWallet: WalletSession = {
   authToken: '',
   sessionExpiresAtMillis: 0,
   hasSeekerGenesisToken: false,
+  skrDomain: null,
 };
 
 const defaultSettings: MerchantSettings = {
@@ -221,6 +222,7 @@ export const useAppStore = create<AppState>()(
             walletSession: {
               ...state.walletSession,
               hasSeekerGenesisToken: res.hasSeekerGenesisToken,
+              skrDomain: res.skrDomain ?? state.walletSession.skrDomain ?? null,
             },
           }));
         } catch (err: any) {
@@ -343,6 +345,7 @@ export const useAppStore = create<AppState>()(
                 authToken: result.authToken,
                 sessionExpiresAtMillis: Date.now() + 86_400_000,
                 hasSeekerGenesisToken: false,
+                skrDomain: null,
               },
               isConnectingWallet: false,
             });
