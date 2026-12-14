@@ -140,6 +140,30 @@ export const KNOWN_MINTS: Record<string, KnownTokenMeta> = {
   },
 };
 
+// Cache Jupiter token list (5 min TTL) so we don't re-fetch on every wallet load
+let jupiterTokenCache: Map<string, { name: string; symbol: string; logoURI: string }> | null = null;
+let jupiterCacheAt = 0;
+const JUPITER_CACHE_TTL = 5 * 60_000;
+
+async function getJupiterTokenMap(): Promise<Map<string, { name: string; symbol: string; logoURI: string }>> {
+  if (jupiterTokenCache && Date.now() - jupiterCacheAt < JUPITER_CACHE_TTL) return jupiterTokenCache;
+  try {
+    const res = await fetch('https://tokens.jup.ag/tokens?tags=verified,community,unknown', {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return jupiterTokenCache ?? new Map();
+    const list = (await res.json()) as Array<{ address: string; symbol: string; name: string; logoURI: string }>;
+    const map = new Map<string, { name: string; symbol: string; logoURI: string }>();
+    for (const t of list) map.set(t.address, { name: t.name, symbol: t.symbol, logoURI: t.logoURI ?? '' });
+    jupiterTokenCache = map;
+    jupiterCacheAt = Date.now();
+    return map;
+  } catch {
+    return jupiterTokenCache ?? new Map();
+  }
+}
+
 export function parseCluster(raw?: string): Cluster {
   return raw === 'devnet' ? 'devnet' : 'mainnet-beta';
 }
@@ -241,53 +265,74 @@ export async function getWalletTokenBalances(address: string, cluster: Cluster) 
 
   for (const t of merged.values()) tokens.push(t);
 
-  // Fetch on-chain metadata (logos, names) for tokens missing logos via Helius DAS API
+  // Fetch metadata for tokens without logos — two sources in parallel
   const needsMeta = tokens.filter((t) => !t.logoUri && !t.isNative);
   if (needsMeta.length > 0) {
-    try {
-      const rpcUrl = getRpcUrl(cluster);
-      const mintIds = needsMeta.map((t) => t.mintAddress);
-      const dasRes = await fetch(rpcUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 'das-batch',
-          method: 'getAssetBatch',
-          params: { ids: mintIds },
-        }),
-      });
-      if (dasRes.ok) {
-        const dasJson = (await dasRes.json()) as any;
-        const assets: any[] = dasJson?.result ?? [];
-        const metaMap = new Map<string, { name: string; symbol: string; image: string }>();
-        for (const asset of assets) {
-          const id: string = asset?.id ?? '';
-          const content = asset?.content;
-          const meta = content?.metadata;
-          const image =
-            content?.links?.image ??
-            content?.files?.[0]?.uri ??
-            meta?.image ??
-            '';
-          if (id && (meta?.symbol || meta?.name || image)) {
-            metaMap.set(id, {
-              name: meta?.name ?? '',
-              symbol: meta?.symbol ?? '',
-              image: typeof image === 'string' ? image : '',
-            });
+    const mintIds = needsMeta.map((t) => t.mintAddress);
+
+    // Source 1: Helius DAS getAssetBatch (on-chain Metaplex metadata)
+    // Source 2: Jupiter verified token list (curated, comprehensive)
+    const [dasResult, jupResult] = await Promise.all([
+      (async () => {
+        try {
+          const rpcUrl = getRpcUrl(cluster);
+          const dasRes = await fetch(rpcUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 'das-batch',
+              method: 'getAssetBatch',
+              params: { ids: mintIds },
+            }),
+          });
+          if (!dasRes.ok) return new Map<string, { name: string; symbol: string; image: string }>();
+          const dasJson = (await dasRes.json()) as any;
+          const assets: any[] = dasJson?.result ?? [];
+          const metaMap = new Map<string, { name: string; symbol: string; image: string }>();
+          for (const asset of assets) {
+            const id: string = asset?.id ?? '';
+            const content = asset?.content;
+            const meta = content?.metadata;
+            const image =
+              content?.links?.image ??
+              content?.files?.[0]?.uri ??
+              content?.files?.[0]?.cdn_uri ??
+              meta?.image ??
+              '';
+            if (id && (meta?.symbol || meta?.name || image)) {
+              metaMap.set(id, {
+                name: meta?.name ?? '',
+                symbol: meta?.symbol ?? '',
+                image: typeof image === 'string' ? image : '',
+              });
+            }
           }
+          return metaMap;
+        } catch {
+          return new Map<string, { name: string; symbol: string; image: string }>();
         }
-        for (const t of tokens) {
-          const m = metaMap.get(t.mintAddress);
-          if (m) {
-            if (!t.logoUri && m.image) t.logoUri = m.image;
-            if (m.symbol && t.symbol === t.mintAddress.slice(0, 4).toUpperCase()) t.symbol = m.symbol;
-            if (m.name && t.name.startsWith('Token ')) t.name = m.name;
-          }
-        }
+      })(),
+      getJupiterTokenMap(),
+    ]);
+
+    // Apply metadata: DAS first, Jupiter fills gaps
+    for (const t of tokens) {
+      if (t.logoUri && !t.name.startsWith('Token ')) continue;
+
+      const das = dasResult.get(t.mintAddress);
+      const jup = jupResult.get(t.mintAddress);
+
+      if (!t.logoUri) {
+        t.logoUri = das?.image || jup?.logoURI || '';
       }
-    } catch {}
+      if (t.symbol === t.mintAddress.slice(0, 4).toUpperCase()) {
+        t.symbol = das?.symbol || jup?.symbol || t.symbol;
+      }
+      if (t.name.startsWith('Token ')) {
+        t.name = das?.name || jup?.name || t.name;
+      }
+    }
   }
 
   return tokens;
