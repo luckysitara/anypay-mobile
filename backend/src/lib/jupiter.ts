@@ -91,3 +91,48 @@ export async function buildJupiterSwapTx(params: {
     lastValidBlockHeight: json.lastValidBlockHeight ?? 0,
   };
 }
+
+export interface SwapInstructionsResponse {
+  computeBudgetInstructions: SerializedInstruction[];
+  setupInstructions: SerializedInstruction[];
+  swapInstruction: SerializedInstruction;
+  cleanupInstruction?: SerializedInstruction;
+  addressLookupTableAddresses: string[];
+}
+
+export interface SerializedInstruction {
+  programId: string;
+  accounts: Array<{ pubkey: string; isSigner: boolean; isWritable: boolean }>;
+  data: string;
+}
+
+export async function getJupiterSwapInstructions(params: {
+  quoteResponse: JupiterQuoteResponse;
+  userPublicKey: string;
+  destinationTokenAccount?: string;
+}): Promise<SwapInstructionsResponse> {
+  const body: Record<string, any> = {
+    quoteResponse: params.quoteResponse,
+    userPublicKey: params.userPublicKey,
+    wrapAndUnwrapSol: true,
+    dynamicComputeUnitLimit: true,
+    prioritizationFeeLamports: 'auto',
+  };
+
+  if (params.destinationTokenAccount) {
+    body.destinationTokenAccount = params.destinationTokenAccount;
+  }
+
+  const res = await fetch(`${JUPITER_API_BASE}/swap-instructions`, {
+    method: 'POST',
+    headers: jupHeaders(),
+    body: JSON.stringify(body),
+  });
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(`Jupiter swap-instructions failed (${res.status}): ${text.slice(0, 140)}`);
+  }
+
+  return (await res.json()) as SwapInstructionsResponse;
+}

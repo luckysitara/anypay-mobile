@@ -46,6 +46,8 @@ export interface SwapPaymentParams {
   recipientBase58: string;
   outputMint: string;
   quoteResponse: JupiterQuoteResponse;
+  reference?: string;
+  memo?: string;
   authToken?: string;
   backendBaseUrl?: string;
 }
@@ -433,6 +435,8 @@ export async function signAndSendSwapPayment(
     recipientBase58,
     outputMint,
     quoteResponse,
+    reference,
+    memo,
     authToken,
     backendBaseUrl,
   } = params;
@@ -473,6 +477,8 @@ export async function signAndSendSwapPayment(
           recipient: recipientBase58.trim(),
           outputMint,
           quoteResponse,
+          reference,
+          memo,
         },
         backendBaseUrl
       );

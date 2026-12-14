@@ -38,6 +38,7 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_payments_merchant ON payments(merchantAddress);
   CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(status);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_txsig ON payments(txSignature) WHERE txSignature IS NOT NULL;
 
   CREATE TABLE IF NOT EXISTS alerts (
     id TEXT PRIMARY KEY,

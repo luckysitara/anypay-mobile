@@ -30,6 +30,7 @@ import {
   createStoredPayment,
   getPaymentCounts,
   getStoredPayment,
+  isSignatureUsed,
   listMerchantPayments,
   updateStoredPayment,
 } from './lib/payments.js';
@@ -55,6 +56,7 @@ const app = express();
 const PORT = Number(process.env.PORT || 3088);
 const startedAt = Date.now();
 
+app.set('trust proxy', 1);
 app.use(cors());
 app.use(express.json({ limit: '1mb' }));
 
@@ -67,7 +69,7 @@ const CURRENCY_SYMBOLS: Record<string, string> = {
 };
 
 function clientIp(req: express.Request): string {
-  return req.socket.remoteAddress || req.ip || 'local';
+  return req.ip || req.socket.remoteAddress || 'local';
 }
 
 // 1. Health check (RPC slot + latency + API config flags — never exposes secrets!)
@@ -337,7 +339,7 @@ app.get('/api/payments/:id', async (req, res) => {
         payment.mintAddress || USDC_MINT_BY_CLUSTER[payment.cluster],
         payment.totalUsdcAmount,
       );
-      if (check.confirmed && check.signature) {
+      if (check.confirmed && check.signature && !isSignatureUsed(check.signature)) {
         const updated = updateStoredPayment(payment.id, {
           status: 'paid',
           txSignature: check.signature,
@@ -436,7 +438,7 @@ app.post('/api/tx/build-transfer', async (req, res) => {
 // 8. Build unsigned Jupiter Swap-to-Pay VersionedTransaction server-side
 app.post('/api/tx/build-swap', async (req, res) => {
   try {
-    const { cluster: rawCluster, sender, recipient, outputMint, quoteResponse } = req.body ?? {};
+    const { cluster: rawCluster, sender, recipient, outputMint, quoteResponse, reference, memo } = req.body ?? {};
     const cluster = parseCluster(rawCluster);
 
     if (!sender || !isValidAddress(sender) || !recipient || !isValidAddress(recipient)) {
@@ -454,6 +456,8 @@ app.post('/api/tx/build-swap', async (req, res) => {
       recipient,
       outputMint,
       quoteResponse,
+      reference: reference || undefined,
+      memo: memo || undefined,
     });
 
     res.json(built);
@@ -511,6 +515,11 @@ app.post('/api/confirm', async (req, res) => {
     }
     if (payment.status === 'paid') {
       res.json({ payment });
+      return;
+    }
+
+    if (isSignatureUsed(txSignature)) {
+      res.status(400).json({ error: 'This transaction signature has already been used for another payment' });
       return;
     }
 

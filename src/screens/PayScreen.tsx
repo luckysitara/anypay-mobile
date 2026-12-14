@@ -516,6 +516,7 @@ export function PayScreen() {
           recipientBase58: recipientTrimmed,
           outputMint,
           quoteResponse: jupQuote,
+          reference: referenceKey || undefined,
           authToken: walletSession.authToken || undefined,
           backendBaseUrl: settings.backendBaseUrl,
         });

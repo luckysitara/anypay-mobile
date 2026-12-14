@@ -4,15 +4,19 @@ import type { StoredPayment } from './payments.js';
 function isUnsafeUrl(raw: string): boolean {
   try {
     const u = new URL(raw);
-    const host = u.hostname.toLowerCase();
     if (u.protocol !== 'https:') return true;
-    if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return true;
-    if (host === '0.0.0.0' || host.endsWith('.local') || host.endsWith('.internal')) return true;
+    const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return true;
+    if (/^127\./.test(host) || host === '0.0.0.0') return true;
     if (/^10\./.test(host)) return true;
     if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
     if (/^192\.168\./.test(host)) return true;
     if (/^169\.254\./.test(host)) return true;
-    if (host === 'metadata.google.internal' || host === '169.254.169.254') return true;
+    if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return true;
+    if (host === '::1' || host.startsWith('::ffff:127.') || host.startsWith('::ffff:10.')) return true;
+    if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80')) return true;
+    if (host.endsWith('.nip.io') || host.endsWith('.sslip.io') || host.endsWith('.xip.io')) return true;
+    if (host === 'metadata.google.internal') return true;
     return false;
   } catch {
     return true;
@@ -52,7 +56,7 @@ export async function sendMerchantWebhook(payment: StoredPayment): Promise<boole
 
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const res = await fetch(url, { method: 'POST', headers, body: payload });
+      const res = await fetch(url, { method: 'POST', headers, body: payload, redirect: 'manual' });
       if (res.ok) return true;
     } catch {
       // Retry with backoff

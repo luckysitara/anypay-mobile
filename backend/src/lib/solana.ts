@@ -1,17 +1,25 @@
 import {
+  AddressLookupTableAccount,
   Connection,
   Keypair,
   PublicKey,
   SystemProgram,
   Transaction,
   TransactionInstruction,
+  TransactionMessage,
+  VersionedTransaction,
 } from '@solana/web3.js';
 import {
   createAssociatedTokenAccountInstruction,
   createTransferInstruction,
   getAssociatedTokenAddress,
 } from '@solana/spl-token';
-import { buildJupiterSwapTx, JupiterQuoteResponse } from './jupiter.js';
+import {
+  buildJupiterSwapTx,
+  getJupiterSwapInstructions,
+  JupiterQuoteResponse,
+  type SerializedInstruction,
+} from './jupiter.js';
 import { getOnchainTokensMulti } from './coingecko.js';
 import { TldParser } from '@onsol/tldparser';
 
@@ -495,29 +503,30 @@ export async function checkReferenceConfirmed(
   const conn = getConnection(cluster);
   const sigs = await conn.getSignaturesForAddress(
     new PublicKey(referenceKey),
-    { limit: 1 },
+    { limit: 10 },
     'confirmed'
   );
   if (sigs.length === 0) {
     return { found: false, confirmed: false, signature: null as string | null };
   }
-  const latest = sigs[0];
-  if (latest.err) {
-    return { found: false, confirmed: false, signature: null as string | null };
-  }
-  const confirmed =
-    latest.confirmationStatus === 'confirmed' || latest.confirmationStatus === 'finalized';
 
-  if (confirmed && expectedRecipient && expectedMint && expectedAmount) {
-    const valid = await validateTransferDetails(
-      conn, latest.signature, expectedRecipient, expectedMint, expectedAmount
-    );
-    if (!valid) {
-      return { found: true, confirmed: false, signature: latest.signature };
+  for (const sig of sigs) {
+    if (sig.err) continue;
+    const confirmed =
+      sig.confirmationStatus === 'confirmed' || sig.confirmationStatus === 'finalized';
+    if (!confirmed) continue;
+
+    if (expectedRecipient && expectedMint && expectedAmount) {
+      const valid = await validateTransferDetails(
+        conn, sig.signature, expectedRecipient, expectedMint, expectedAmount
+      );
+      if (!valid) continue;
     }
+
+    return { found: true, confirmed: true, signature: sig.signature };
   }
 
-  return { found: true, confirmed, signature: latest.signature };
+  return { found: true, confirmed: false, signature: null as string | null };
 }
 
 async function validateTransferDetails(
@@ -674,18 +683,33 @@ export async function buildTransferTx(params: {
   };
 }
 
+function deserializeInstruction(ix: SerializedInstruction): TransactionInstruction {
+  return new TransactionInstruction({
+    programId: new PublicKey(ix.programId),
+    keys: ix.accounts.map((a) => ({
+      pubkey: new PublicKey(a.pubkey),
+      isSigner: a.isSigner,
+      isWritable: a.isWritable,
+    })),
+    data: Buffer.from(ix.data, 'base64'),
+  });
+}
+
 export async function buildSwapPaymentTx(params: {
   cluster: Cluster;
   sender: string;
   recipient: string;
   outputMint: string;
   quoteResponse: JupiterQuoteResponse;
+  reference?: string;
+  memo?: string;
 }) {
   if (params.cluster !== 'mainnet-beta') {
     throw new Error('Jupiter swap-to-pay is supported on Solana Mainnet only.');
   }
 
   const conn = getConnection('mainnet-beta');
+  const senderPubkey = new PublicKey(params.sender);
   const isSelfSwap = params.sender.trim() === params.recipient.trim();
 
   let destinationTokenAccount: string | undefined;
@@ -703,18 +727,74 @@ export async function buildSwapPaymentTx(params: {
     destinationTokenAccount = recipientAta.toBase58();
   }
 
-  const built = await buildJupiterSwapTx({
+  const ixResponse = await getJupiterSwapInstructions({
     quoteResponse: params.quoteResponse,
     userPublicKey: params.sender,
     destinationTokenAccount,
   });
 
+  const instructions: TransactionInstruction[] = [];
+
+  for (const ix of ixResponse.computeBudgetInstructions) {
+    instructions.push(deserializeInstruction(ix));
+  }
+  for (const ix of ixResponse.setupInstructions) {
+    instructions.push(deserializeInstruction(ix));
+  }
+
+  const swapIx = deserializeInstruction(ixResponse.swapInstruction);
+  if (params.reference && isValidAddress(params.reference)) {
+    swapIx.keys.push({
+      pubkey: new PublicKey(params.reference),
+      isSigner: false,
+      isWritable: false,
+    });
+  }
+  instructions.push(swapIx);
+
+  if (ixResponse.cleanupInstruction) {
+    instructions.push(deserializeInstruction(ixResponse.cleanupInstruction));
+  }
+
+  if (params.memo && params.memo.trim()) {
+    instructions.push(
+      new TransactionInstruction({
+        keys: [{ pubkey: senderPubkey, isSigner: true, isWritable: false }],
+        programId: MEMO_PROGRAM_ID,
+        data: Buffer.from(params.memo.trim().slice(0, 128), 'utf-8'),
+      })
+    );
+  }
+
+  const lookupTableAddresses = ixResponse.addressLookupTableAddresses || [];
+  const lookupTables: AddressLookupTableAccount[] = [];
+  if (lookupTableAddresses.length > 0) {
+    const tableAccounts = await Promise.all(
+      lookupTableAddresses.map((addr) =>
+        conn.getAddressLookupTable(new PublicKey(addr)).then((r) => r.value)
+      )
+    );
+    for (const t of tableAccounts) {
+      if (t) lookupTables.push(t);
+    }
+  }
+
   const latest = await conn.getLatestBlockhash('confirmed');
+  const msg = new TransactionMessage({
+    payerKey: senderPubkey,
+    recentBlockhash: latest.blockhash,
+    instructions,
+  });
+  const messageV0 = msg.compileToV0Message(lookupTables);
+
+  const vtx = new VersionedTransaction(messageV0);
+  const serialized = Buffer.from(vtx.serialize()).toString('base64');
+
   return {
-    transactionBase64: built.swapTransaction,
+    transactionBase64: serialized,
     isVersioned: true,
     blockhash: latest.blockhash,
-    lastValidBlockHeight: built.lastValidBlockHeight || latest.lastValidBlockHeight,
+    lastValidBlockHeight: latest.lastValidBlockHeight,
   };
 }
 

@@ -263,6 +263,8 @@ export async function buildSwapTxOnBackend(
     recipient: string;
     outputMint: string;
     quoteResponse: JupiterQuoteResponse;
+    reference?: string;
+    memo?: string;
   },
   overrideUrl?: string
 ): Promise<{

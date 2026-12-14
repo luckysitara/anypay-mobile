@@ -55,6 +55,9 @@ const countAllStmt = db.prepare('SELECT COUNT(*) as total FROM payments');
 const countPendingStmt = db.prepare(
   "SELECT COUNT(*) as cnt FROM payments WHERE status IN ('pending', 'confirming')"
 );
+const getByTxSigStmt = db.prepare(
+  "SELECT id FROM payments WHERE txSignature = ? AND status = 'paid' LIMIT 1"
+);
 
 function rowToPayment(row: any): StoredPayment {
   return {
@@ -113,6 +116,10 @@ export function listMerchantPayments(merchantAddress: string): StoredPayment[] {
     }
   }
   return rows.map(rowToPayment);
+}
+
+export function isSignatureUsed(txSignature: string): boolean {
+  return !!getByTxSigStmt.get(txSignature);
 }
 
 export function getPaymentCounts() {
