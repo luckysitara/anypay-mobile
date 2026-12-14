@@ -319,6 +319,7 @@ export function PayScreen() {
     setMerchantLabel('');
     setAmountInput('');
     setMemoInput('');
+    setAnypayMemo('');
     setReferenceKey('');
     setRequestedMint(null);
     setJupQuote(null);

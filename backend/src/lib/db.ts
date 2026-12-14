@@ -38,12 +38,6 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_payments_merchant ON payments(merchantAddress);
   CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(status);
-  -- Clear duplicate txSignatures before creating unique index (keep newest row)
-  UPDATE payments SET txSignature = NULL
-    WHERE rowid NOT IN (
-      SELECT MAX(rowid) FROM payments WHERE txSignature IS NOT NULL GROUP BY txSignature
-    ) AND txSignature IS NOT NULL;
-  CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_txsig ON payments(txSignature) WHERE txSignature IS NOT NULL;
 
   CREATE TABLE IF NOT EXISTS alerts (
     id TEXT PRIMARY KEY,
@@ -62,5 +56,24 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_alerts_wallet ON alerts(walletAddress);
   CREATE INDEX IF NOT EXISTS idx_alerts_status ON alerts(status);
 `);
+
+// Log and clear duplicate txSignatures before creating unique index
+const dupes = db.prepare(`
+  SELECT txSignature, GROUP_CONCAT(id) as ids, COUNT(*) as cnt
+  FROM payments WHERE txSignature IS NOT NULL
+  GROUP BY txSignature HAVING cnt > 1
+`).all() as any[];
+if (dupes.length > 0) {
+  for (const d of dupes) {
+    console.warn(`[db] duplicate txSignature ${d.txSignature} on payments: ${d.ids}`);
+  }
+  db.exec(`
+    UPDATE payments SET txSignature = NULL
+      WHERE rowid NOT IN (
+        SELECT MAX(rowid) FROM payments WHERE txSignature IS NOT NULL GROUP BY txSignature
+      ) AND txSignature IS NOT NULL
+  `);
+}
+db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_txsig ON payments(txSignature) WHERE txSignature IS NOT NULL`);
 
 export default db;

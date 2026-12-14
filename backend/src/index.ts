@@ -16,6 +16,7 @@ import {
   buildSwapPaymentTx,
   buildTransferTx,
   checkReferenceConfirmed,
+  clearSigCache,
   generateReferenceKey,
   getConnection,
   getWalletActivity,
@@ -339,12 +340,14 @@ app.get('/api/payments/:id', async (req, res) => {
         payment.mintAddress || USDC_MINT_BY_CLUSTER[payment.cluster],
         payment.totalUsdcAmount,
         payment.createdAtMillis,
+        isSignatureUsed,
       );
-      if (check.confirmed && check.signature && !isSignatureUsed(check.signature)) {
+      if (check.confirmed && check.signature) {
         const updated = updateStoredPayment(payment.id, {
           status: 'paid',
           txSignature: check.signature,
         })!;
+        clearSigCache(payment.referenceKey);
         sendMerchantWebhook(updated).catch(() => {});
         res.json({ payment: updated });
         return;

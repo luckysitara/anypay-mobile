@@ -493,7 +493,12 @@ export async function getWalletActivity(address: string, cluster: Cluster, limit
   }));
 }
 
-const failedSigCache = new Map<string, Set<string>>();
+const invalidSigCache = new Map<string, Set<string>>();
+const MAX_CACHE_PER_REF = 200;
+
+export function clearSigCache(referenceKey: string) {
+  invalidSigCache.delete(referenceKey);
+}
 
 export async function checkReferenceConfirmed(
   referenceKey: string,
@@ -502,12 +507,12 @@ export async function checkReferenceConfirmed(
   expectedMint?: string,
   expectedAmount?: number,
   createdAtMillis?: number,
+  isSignatureUsed?: (sig: string) => boolean,
 ) {
   const conn = getConnection(cluster);
   const refPk = new PublicKey(referenceKey);
-  const failedKey = referenceKey;
-  if (!failedSigCache.has(failedKey)) failedSigCache.set(failedKey, new Set());
-  const failedSigs = failedSigCache.get(failedKey)!;
+  if (!invalidSigCache.has(referenceKey)) invalidSigCache.set(referenceKey, new Set());
+  const knownInvalid = invalidSigCache.get(referenceKey)!;
 
   let before: string | undefined;
   const cutoffSec = createdAtMillis ? Math.floor(createdAtMillis / 1000) - 60 : 0;
@@ -527,18 +532,20 @@ export async function checkReferenceConfirmed(
         return { found: anyFound, confirmed: false, signature: null as string | null };
       }
       if (sig.err) continue;
-      if (failedSigs.has(sig.signature)) continue;
+      if (knownInvalid.has(sig.signature)) continue;
+      if (isSignatureUsed && isSignatureUsed(sig.signature)) continue;
 
       const confirmed =
         sig.confirmationStatus === 'confirmed' || sig.confirmationStatus === 'finalized';
       if (!confirmed) continue;
 
       if (expectedRecipient && expectedMint && expectedAmount) {
-        const valid = await validateTransferDetails(
+        const result = await validateTransferDetails(
           conn, sig.signature, expectedRecipient, expectedMint, expectedAmount
         );
-        if (!valid) {
-          failedSigs.add(sig.signature);
+        if (result === 'retry') continue;
+        if (result === 'invalid') {
+          if (knownInvalid.size < MAX_CACHE_PER_REF) knownInvalid.add(sig.signature);
           continue;
         }
       }
@@ -552,20 +559,28 @@ export async function checkReferenceConfirmed(
   return { found: anyFound, confirmed: false, signature: null as string | null };
 }
 
+type ValidationResult = 'valid' | 'invalid' | 'retry';
+
 async function validateTransferDetails(
   conn: Connection,
   sig: string,
   recipient: string,
   mint: string,
   expectedUiAmount: number,
-): Promise<boolean> {
+): Promise<ValidationResult> {
+  let tx;
   try {
-    const tx = await conn.getTransaction(sig, {
+    tx = await conn.getTransaction(sig, {
       commitment: 'confirmed',
       maxSupportedTransactionVersion: 0,
     });
-    if (!tx || tx.meta?.err) return false;
+  } catch {
+    return 'retry';
+  }
+  if (!tx) return 'retry';
+  if (tx.meta?.err) return 'invalid';
 
+  try {
     const recipientPk = new PublicKey(recipient);
     const mintPk = new PublicKey(mint);
     const recipientAta = await getAssociatedTokenAddress(mintPk, recipientPk);
@@ -583,7 +598,7 @@ async function validateTransferDetails(
         break;
       }
     }
-    if (recipientIdx === -1) return false;
+    if (recipientIdx === -1) return 'invalid';
 
     const preBal = preBalances.find(
       (b: any) => b.accountIndex === recipientIdx && b.mint === mint
@@ -596,10 +611,9 @@ async function validateTransferDetails(
     const postAmount = Number(postBal?.uiTokenAmount?.uiAmount || 0);
     const received = postAmount - preAmount;
 
-    // Allow 0.5% slippage tolerance
-    return received >= expectedUiAmount * 0.995;
+    return received >= expectedUiAmount * 0.995 ? 'valid' : 'invalid';
   } catch {
-    return false;
+    return 'retry';
   }
 }
 

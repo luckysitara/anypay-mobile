@@ -3,32 +3,54 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import type { StoredPayment } from './payments.js';
 
+function isPrivateIpv4(parts: number[]): boolean {
+  if (parts[0] === 127) return true;
+  if (parts[0] === 10) return true;
+  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+  if (parts[0] === 192 && parts[1] === 168) return true;
+  if (parts[0] === 169 && parts[1] === 254) return true;
+  if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
+  if (parts[0] === 0) return true;
+  if (parts[0] === 255 && parts[1] === 255 && parts[2] === 255 && parts[3] === 255) return true;
+  return false;
+}
+
+function expandIpv6(ip: string): number[] {
+  const halves = ip.split('::');
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length > 1 && halves[1] ? halves[1].split(':') : [];
+  const fill = 8 - left.length - right.length;
+  const groups = [...left, ...Array(Math.max(0, fill)).fill('0'), ...right];
+  return groups.map((g) => parseInt(g, 16) || 0);
+}
+
 function isPrivateIp(ip: string): boolean {
   if (net.isIPv4(ip)) {
-    const parts = ip.split('.').map(Number);
-    if (parts[0] === 127) return true;
-    if (parts[0] === 10) return true;
-    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-    if (parts[0] === 192 && parts[1] === 168) return true;
-    if (parts[0] === 169 && parts[1] === 254) return true;
-    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
-    if (parts[0] === 0) return true;
-    return false;
+    return isPrivateIpv4(ip.split('.').map(Number));
   }
   if (net.isIPv6(ip)) {
-    const normalized = ip.toLowerCase();
-    if (normalized === '::1' || normalized === '::') return true;
-    if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true;
-    if (normalized.startsWith('fe80')) return true;
-    // ::ffff: mapped IPv4 — extract and check
-    const v4match = normalized.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-    if (v4match) return isPrivateIp(v4match[1]);
-    // hex form of ::ffff:7f00:1 etc
-    if (normalized.startsWith('::ffff:')) {
-      const hex = normalized.slice(7).replace(':', '');
-      const num = parseInt(hex, 16);
-      const a = (num >> 24) & 0xff, b = (num >> 16) & 0xff;
-      return isPrivateIp(`${a}.${b}.${(num >> 8) & 0xff}.${num & 0xff}`);
+    const groups = expandIpv6(ip.toLowerCase());
+    const allZero = groups.every((g) => g === 0);
+    if (allZero) return true;
+    // ::1
+    if (groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1) return true;
+    // fe80::/10 link-local
+    if ((groups[0] & 0xffc0) === 0xfe80) return true;
+    // fc00::/7 unique local
+    if ((groups[0] & 0xfe00) === 0xfc00) return true;
+    // ::ffff:0:0/96 IPv4-mapped — extract IPv4 from last two groups
+    if (groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 &&
+        groups[4] === 0 && groups[5] === 0xffff) {
+      const a = (groups[6] >> 8) & 0xff, b = groups[6] & 0xff;
+      const c = (groups[7] >> 8) & 0xff, d = groups[7] & 0xff;
+      return isPrivateIpv4([a, b, c, d]);
+    }
+    // 64:ff9b::/96 NAT64 — extract IPv4 from last two groups
+    if (groups[0] === 0x64 && groups[1] === 0xff9b &&
+        groups.slice(2, 6).every((g) => g === 0)) {
+      const a = (groups[6] >> 8) & 0xff, b = groups[6] & 0xff;
+      const c = (groups[7] >> 8) & 0xff, d = groups[7] & 0xff;
+      return isPrivateIpv4([a, b, c, d]);
     }
     return false;
   }
