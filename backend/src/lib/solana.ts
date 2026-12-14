@@ -77,10 +77,64 @@ export const KNOWN_MINTS: Record<string, KnownTokenMeta> = {
     logoUri: 'https://assets.coingecko.com/coins/images/33566/small/dogwifhat.jpg',
     decimals: 6,
   },
+  '4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R': {
+    symbol: 'RAY',
+    name: 'Raydium',
+    logoUri: 'https://assets.coingecko.com/coins/images/13928/small/PSigc4ie_400x400.jpg',
+    decimals: 6,
+  },
+  HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3: {
+    symbol: 'PYTH',
+    name: 'Pyth Network',
+    logoUri: 'https://assets.coingecko.com/coins/images/31924/small/pyth.png',
+    decimals: 6,
+  },
+  hntyVP6YFm1Hg25TN9WGLqM12b8TQmcknKrdu1oxWux: {
+    symbol: 'HNT',
+    name: 'Helium',
+    logoUri: 'https://assets.coingecko.com/coins/images/4284/small/Helium_HNT.png',
+    decimals: 8,
+  },
+  jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL: {
+    symbol: 'JITO',
+    name: 'Jito',
+    logoUri: 'https://assets.coingecko.com/coins/images/33228/small/jto.png',
+    decimals: 9,
+  },
+  '85VBFQZC9TZkfaptBWjvUw7YbZjy52A6mjtPGjstQAmQ': {
+    symbol: 'W',
+    name: 'Wormhole',
+    logoUri: 'https://assets.coingecko.com/coins/images/35087/small/womrhole_logo_full_color_rgb_2000px_72ppi_fb766ac85a.png',
+    decimals: 6,
+  },
+  orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE: {
+    symbol: 'ORCA',
+    name: 'Orca',
+    logoUri: 'https://assets.coingecko.com/coins/images/17547/small/Orca_Logo.png',
+    decimals: 6,
+  },
+  EchesyfXePKdLtoiZSL8pBe8Myagber5SZE76HPkV6xSW: {
+    symbol: 'FIDA',
+    name: 'Bonfida',
+    logoUri: 'https://assets.coingecko.com/coins/images/13395/small/bonfida.png',
+    decimals: 6,
+  },
+  MNDEFzGvMt87ueuHvVU9VcTqsAP5b3fTGPsHuuPA5ey: {
+    symbol: 'MNDE',
+    name: 'Marinade',
+    logoUri: 'https://assets.coingecko.com/coins/images/18867/small/MNDE.png',
+    decimals: 9,
+  },
+  rndrizKT3MK1iimdxRdWabcF7Zg7AR5T4nud4EkHBof: {
+    symbol: 'RNDR',
+    name: 'Render',
+    logoUri: 'https://assets.coingecko.com/coins/images/11636/small/rndr.png',
+    decimals: 8,
+  },
   SKRzR7HrgiKwTBQCMXGrPAMzo8H7pMFNhQzAjP6irCo: {
     symbol: 'SKR',
     name: 'Seeker Genesis',
-    logoUri: 'https://assets.coingecko.com/coins/images/4128/small/solana.png',
+    logoUri: 'https://arweave.net/MJrDkiJTmXMg1V6_YGcaGBit3dEbUfFCJnUbmBaRO64',
     decimals: 0,
     isSeekerGenesisToken: true,
   },
@@ -186,6 +240,56 @@ export async function getWalletTokenBalances(address: string, cluster: Cluster) 
   }
 
   for (const t of merged.values()) tokens.push(t);
+
+  // Fetch on-chain metadata (logos, names) for tokens missing logos via Helius DAS API
+  const needsMeta = tokens.filter((t) => !t.logoUri && !t.isNative);
+  if (needsMeta.length > 0) {
+    try {
+      const rpcUrl = getRpcUrl(cluster);
+      const mintIds = needsMeta.map((t) => t.mintAddress);
+      const dasRes = await fetch(rpcUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'das-batch',
+          method: 'getAssetBatch',
+          params: { ids: mintIds },
+        }),
+      });
+      if (dasRes.ok) {
+        const dasJson = (await dasRes.json()) as any;
+        const assets: any[] = dasJson?.result ?? [];
+        const metaMap = new Map<string, { name: string; symbol: string; image: string }>();
+        for (const asset of assets) {
+          const id: string = asset?.id ?? '';
+          const content = asset?.content;
+          const meta = content?.metadata;
+          const image =
+            content?.links?.image ??
+            content?.files?.[0]?.uri ??
+            meta?.image ??
+            '';
+          if (id && (meta?.symbol || meta?.name || image)) {
+            metaMap.set(id, {
+              name: meta?.name ?? '',
+              symbol: meta?.symbol ?? '',
+              image: typeof image === 'string' ? image : '',
+            });
+          }
+        }
+        for (const t of tokens) {
+          const m = metaMap.get(t.mintAddress);
+          if (m) {
+            if (!t.logoUri && m.image) t.logoUri = m.image;
+            if (m.symbol && t.symbol === t.mintAddress.slice(0, 4).toUpperCase()) t.symbol = m.symbol;
+            if (m.name && t.name.startsWith('Token ')) t.name = m.name;
+          }
+        }
+      }
+    } catch {}
+  }
+
   return tokens;
 }
 

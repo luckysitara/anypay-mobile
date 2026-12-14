@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { View, Image, Text, StyleSheet } from 'react-native';
 import { tokenColor } from '../theme/colors';
 import { Fonts } from '../theme/typography';
@@ -10,7 +10,9 @@ interface Props {
 }
 
 export function TokenBadge({ symbol, logoUri, size = 40 }: Props) {
+  const [imgFailed, setImgFailed] = useState(false);
   const color = tokenColor(symbol);
+  const showImage = !!logoUri && !imgFailed;
   return (
     <View
       style={[
@@ -23,10 +25,11 @@ export function TokenBadge({ symbol, logoUri, size = 40 }: Props) {
         },
       ]}
     >
-      {logoUri ? (
+      {showImage ? (
         <Image
           source={{ uri: logoUri }}
           style={{ width: size * 0.7, height: size * 0.7, borderRadius: size * 0.35 }}
+          onError={() => setImgFailed(true)}
         />
       ) : (
         <Text style={[styles.fallback, { color, fontSize: size * 0.32 }]}>
