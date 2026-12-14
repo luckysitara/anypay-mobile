@@ -83,18 +83,20 @@ function TopBar() {
   const isDevnet = cluster === 'devnet';
 
   const trimmedName = merchantName.trim();
+  const DEFAULT_NAMES = new Set(['my store', 'store', 'anypay', 'anypay store', 'merchant']);
   const hasCustomName =
-    trimmedName.length > 0 && trimmedName.toLowerCase() !== 'my store';
+    trimmedName.length > 0 && !DEFAULT_NAMES.has(trimmedName.toLowerCase());
 
-  const greetingText = hasCustomName
-    ? `Hi, ${trimmedName}`
-    : walletSession.connected
-      ? walletSession.skrDomain
-        ? `Hi, ${walletSession.skrDomain}`
-        : walletSession.hasSeekerGenesisToken
-          ? 'Hi, Seeker'
-          : `Hi, ${shortenAddress(walletSession.publicKeyBase58, 4)}`
-      : 'AnyPay';
+  const greetingText =
+    walletSession.connected && walletSession.skrDomain
+      ? `Hi, ${walletSession.skrDomain}`
+      : hasCustomName
+        ? `Hi, ${trimmedName}`
+        : walletSession.connected
+          ? walletSession.hasSeekerGenesisToken
+            ? 'Hi, Seeker'
+            : `Hi, ${shortenAddress(walletSession.publicKeyBase58, 4)}`
+          : 'AnyPay';
 
   return (
     <View style={[styles.topBar, { paddingTop: insets.top + 8 }]}>
