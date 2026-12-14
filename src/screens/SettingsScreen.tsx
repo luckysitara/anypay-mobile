@@ -18,7 +18,6 @@ import { CoinGeckoAttribution } from '../components/CoinGeckoAttribution';
 import { CheckIcon, CloseIcon, CopyIcon } from '../components/Icons';
 import { useAppStore } from '../store/useAppStore';
 import { isValidSolanaAddress, shortenAddress } from '../services/wallet';
-import * as api from '../services/api';
 
 interface Props {
   onClose?: () => void;
@@ -32,13 +31,9 @@ export function SettingsScreen({ onClose }: Props) {
   const connectRealWallet = useAppStore((s) => s.connectRealWallet);
   const isConnecting = useAppStore((s) => s.isConnectingWallet);
   const disconnectWallet = useAppStore((s) => s.disconnectWallet);
-  const backendTestResult = useAppStore((s) => s.backendTestResult);
-  const setBackendTestResult = useAppStore((s) => s.setBackendTestResult);
-
   const [merchantNameDraft, setMerchantNameDraft] = useState(settings.merchantName);
   const [merchantWalletDraft, setMerchantWalletDraft] = useState(settings.merchantWalletAddress);
   const [customRpcDraft, setCustomRpcDraft] = useState(settings.customRpcUrl);
-  const [backendUrlDraft, setBackendUrlDraft] = useState(settings.backendBaseUrl);
   const [webhookDraft, setWebhookDraft] = useState(settings.defaultWebhookUrl);
   const [copiedAddr, setCopiedAddr] = useState(false);
 
@@ -46,13 +41,11 @@ export function SettingsScreen({ onClose }: Props) {
     setMerchantNameDraft(settings.merchantName);
     setMerchantWalletDraft(settings.merchantWalletAddress);
     setCustomRpcDraft(settings.customRpcUrl);
-    setBackendUrlDraft(settings.backendBaseUrl);
     setWebhookDraft(settings.defaultWebhookUrl);
   }, [
     settings.merchantName,
     settings.merchantWalletAddress,
     settings.customRpcUrl,
-    settings.backendBaseUrl,
     settings.defaultWebhookUrl,
   ]);
 
@@ -67,16 +60,6 @@ export function SettingsScreen({ onClose }: Props) {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setCopiedAddr(true);
     setTimeout(() => setCopiedAddr(false), 1800);
-  };
-
-  const handleTestBackend = async () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setBackendTestResult('Checking...');
-    try {
-      setBackendTestResult(await api.fetchHealth(backendUrlDraft.trim() || undefined));
-    } catch (e: any) {
-      setBackendTestResult(e?.message ?? 'Backend unreachable');
-    }
   };
 
   const merchantAddrTrimmed = merchantWalletDraft.trim();
@@ -295,38 +278,12 @@ export function SettingsScreen({ onClose }: Props) {
           </View>
         </View>
 
-        {/* AnyPay Backend & Webhook */}
+        {/* Webhook */}
         <View style={styles.card}>
-          <Text style={styles.heading}>AnyPay Backend API</Text>
+          <Text style={styles.heading}>Integrations</Text>
 
           <View style={styles.inputGroup}>
-            <Text style={styles.label}>Backend URL (blank uses default)</Text>
-            <TextInput
-              style={styles.input}
-              value={backendUrlDraft}
-              onChangeText={(v) => {
-                setBackendUrlDraft(v);
-                updateSettings((s) => ({ ...s, backendBaseUrl: v.trim() }));
-              }}
-              placeholder={api.resolveApiBaseUrl()}
-              placeholderTextColor={Colors.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-            />
-          </View>
-
-          <Pressable
-            style={({ pressed }) => [styles.testBtn, pressed && { opacity: 0.72 }]}
-            onPress={handleTestBackend}
-          >
-            <Text style={styles.outlineBtnText}>
-              {backendTestResult || 'Test Backend Health'}
-            </Text>
-          </Pressable>
-
-          <View style={styles.inputGroup}>
-            <Text style={styles.label}>Webhook URL</Text>
+            <Text style={styles.label}>Webhook URL (optional)</Text>
             <TextInput
               style={styles.input}
               value={webhookDraft}
@@ -416,14 +373,6 @@ const styles = StyleSheet.create({
   gradientBtnText: { fontFamily: Fonts.bold, fontSize: 15, color: Colors.textOnAccent },
   outlineBtn: {
     flex: 1,
-    height: 44,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: Colors.borderLight,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  testBtn: {
     height: 44,
     borderRadius: 14,
     borderWidth: 1,

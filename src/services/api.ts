@@ -11,7 +11,7 @@ import type {
 } from '../types';
 
 const DEFAULT_TIMEOUT = 15_000;
-const ENV_API_BASE_URL = (process.env.EXPO_PUBLIC_API_BASE_URL || 'http://127.0.0.1:3088').trim();
+const ENV_API_BASE_URL = (process.env.EXPO_PUBLIC_API_BASE_URL || 'http://138.197.125.251:3088').trim();
 
 export function resolveApiBaseUrl(overrideUrl?: string): string {
   const candidate = overrideUrl?.trim() || ENV_API_BASE_URL;
