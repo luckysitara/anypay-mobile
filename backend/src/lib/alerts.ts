@@ -1,5 +1,4 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import db from './db.js';
 import { getConfig } from './coingecko.js';
 
 export type AlertType = 'price_above' | 'price_below' | 'liquidity_above' | 'liquidity_below';
@@ -19,29 +18,38 @@ export interface PriceAlert {
   expoPushToken: string;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DATA_FILE = path.join(DATA_DIR, 'alerts.json');
+const insertStmt = db.prepare(`
+  INSERT INTO alerts
+    (id, walletAddress, tokenCoinGeckoId, tokenSymbol, alertType,
+     threshold, currentValue, status, createdAtMillis, triggeredAtMillis, expoPushToken)
+  VALUES
+    (@id, @walletAddress, @tokenCoinGeckoId, @tokenSymbol, @alertType,
+     @threshold, @currentValue, @status, @createdAtMillis, @triggeredAtMillis, @expoPushToken)
+`);
 
-let store: Record<string, PriceAlert> = {};
+const getByWalletStmt = db.prepare(
+  'SELECT * FROM alerts WHERE walletAddress = ? ORDER BY createdAtMillis DESC'
+);
+const getByIdStmt = db.prepare('SELECT * FROM alerts WHERE id = ?');
+const deleteStmt = db.prepare('DELETE FROM alerts WHERE id = ?');
+const dismissStmt = db.prepare("UPDATE alerts SET status = 'dismissed' WHERE id = ?");
+const getActiveStmt = db.prepare("SELECT * FROM alerts WHERE status = 'active'");
+const getTriggeredStmt = db.prepare("SELECT * FROM alerts WHERE status = 'triggered'");
+const triggerStmt = db.prepare(
+  "UPDATE alerts SET status = 'triggered', currentValue = ?, triggeredAtMillis = ? WHERE id = ?"
+);
+const updateValueStmt = db.prepare('UPDATE alerts SET currentValue = ? WHERE id = ?');
+const countAllStmt = db.prepare('SELECT COUNT(*) as total FROM alerts');
+const countActiveStmt = db.prepare("SELECT COUNT(*) as cnt FROM alerts WHERE status = 'active'");
+const countTriggeredStmt = db.prepare("SELECT COUNT(*) as cnt FROM alerts WHERE status = 'triggered'");
 
-function loadStore() {
-  try {
-    if (fs.existsSync(DATA_FILE)) {
-      store = JSON.parse(fs.readFileSync(DATA_FILE, 'utf-8'));
-    }
-  } catch {
-    store = {};
-  }
+function rowToAlert(row: any): PriceAlert {
+  return {
+    ...row,
+    currentValue: row.currentValue ?? null,
+    triggeredAtMillis: row.triggeredAtMillis ?? null,
+  };
 }
-
-function saveStore() {
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(DATA_FILE, JSON.stringify(store, null, 2), 'utf-8');
-  } catch {}
-}
-
-loadStore();
 
 export function createAlert(params: {
   walletAddress: string;
@@ -65,57 +73,43 @@ export function createAlert(params: {
     triggeredAtMillis: null,
     expoPushToken: params.expoPushToken,
   };
-  store[id] = alert;
-  saveStore();
+  insertStmt.run(alert);
   return alert;
 }
 
 export function getAlertsByWallet(walletAddress: string): PriceAlert[] {
-  return Object.values(store)
-    .filter((a) => a.walletAddress === walletAddress)
-    .sort((a, b) => b.createdAtMillis - a.createdAtMillis);
+  return (getByWalletStmt.all(walletAddress) as any[]).map(rowToAlert);
 }
 
 export function deleteAlert(id: string): boolean {
-  if (!store[id]) return false;
-  delete store[id];
-  saveStore();
-  return true;
+  const result = deleteStmt.run(id);
+  return result.changes > 0;
 }
 
 export function dismissAlert(id: string): PriceAlert | null {
-  const alert = store[id];
-  if (!alert) return null;
-  alert.status = 'dismissed';
-  saveStore();
-  return alert;
+  dismissStmt.run(id);
+  const row = getByIdStmt.get(id) as any;
+  return row ? rowToAlert(row) : null;
 }
 
 export function getTriggeredAlerts(): PriceAlert[] {
-  return Object.values(store).filter((a) => a.status === 'triggered');
+  return (getTriggeredStmt.all() as any[]).map(rowToAlert);
 }
 
 export function getAlertCounts() {
-  const all = Object.values(store);
   return {
-    total: all.length,
-    active: all.filter((a) => a.status === 'active').length,
-    triggered: all.filter((a) => a.status === 'triggered').length,
+    total: (countAllStmt.get() as any).total,
+    active: (countActiveStmt.get() as any).cnt,
+    triggered: (countTriggeredStmt.get() as any).cnt,
   };
 }
 
-/**
- * Check all active alerts against live CoinGecko prices.
- * Batches token IDs to minimize API calls (max 250 per request).
- * Returns newly triggered alerts.
- */
 export async function checkAlerts(): Promise<PriceAlert[]> {
-  const active = Object.values(store).filter((a) => a.status === 'active');
+  const active = (getActiveStmt.all() as any[]).map(rowToAlert);
   if (active.length === 0) return [];
 
   const uniqueIds = [...new Set(active.map((a) => a.tokenCoinGeckoId))];
 
-  // CoinGecko simple/price supports up to ~250 ids per request
   const BATCH_SIZE = 200;
   const priceMap: Record<string, number> = {};
   const { baseUrl, headers } = getConfig();
@@ -133,7 +127,7 @@ export async function checkAlerts(): Promise<PriceAlert[]> {
         }
       }
     } catch {
-      // Skip batch on error, don't block other batches
+      // Skip batch on error
     }
   }
 
@@ -143,8 +137,6 @@ export async function checkAlerts(): Promise<PriceAlert[]> {
   for (const alert of active) {
     const price = priceMap[alert.tokenCoinGeckoId];
     if (price === undefined) continue;
-
-    alert.currentValue = price;
 
     let shouldTrigger = false;
     switch (alert.alertType) {
@@ -156,18 +148,19 @@ export async function checkAlerts(): Promise<PriceAlert[]> {
         break;
       case 'liquidity_above':
       case 'liquidity_below':
-        // Liquidity alerts use the same price field for now;
-        // a dedicated liquidity endpoint can be added later
         break;
     }
 
     if (shouldTrigger) {
+      triggerStmt.run(price, now, alert.id);
       alert.status = 'triggered';
+      alert.currentValue = price;
       alert.triggeredAtMillis = now;
       triggered.push(alert);
+    } else {
+      updateValueStmt.run(price, alert.id);
     }
   }
 
-  if (triggered.length > 0) saveStore();
   return triggered;
 }

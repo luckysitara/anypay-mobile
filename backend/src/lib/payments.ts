@@ -1,6 +1,5 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { Cluster } from './solana.js';
+import db from './db.js';
+import type { Cluster } from './solana.js';
 
 export type PaymentStatus = 'pending' | 'confirming' | 'paid' | 'expired';
 
@@ -27,82 +26,97 @@ export interface StoredPayment {
   expiresAtMillis: number;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DATA_FILE = path.join(DATA_DIR, 'payments.json');
+const insertStmt = db.prepare(`
+  INSERT OR REPLACE INTO payments
+    (id, referenceKey, direction, merchantName, merchantAddress,
+     fiatAmount, fiatCurrencyCode, fiatCurrencySymbol, exchangeRatePerUsdc,
+     tokenSymbol, mintAddress, tokenAmount, totalUsdcAmount, note,
+     status, txSignature, webhookUrl, cluster, createdAtMillis, expiresAtMillis)
+  VALUES
+    (@id, @referenceKey, @direction, @merchantName, @merchantAddress,
+     @fiatAmount, @fiatCurrencyCode, @fiatCurrencySymbol, @exchangeRatePerUsdc,
+     @tokenSymbol, @mintAddress, @tokenAmount, @totalUsdcAmount, @note,
+     @status, @txSignature, @webhookUrl, @cluster, @createdAtMillis, @expiresAtMillis)
+`);
 
-let store: Record<string, StoredPayment> = {};
+const getByIdStmt = db.prepare('SELECT * FROM payments WHERE id = ?');
+const updateStatusStmt = db.prepare('UPDATE payments SET status = ? WHERE id = ?');
+const updateStmt = db.prepare(`
+  UPDATE payments SET
+    status = @status, txSignature = @txSignature, note = @note,
+    tokenSymbol = @tokenSymbol, tokenAmount = @tokenAmount,
+    totalUsdcAmount = @totalUsdcAmount
+  WHERE id = @id
+`);
+const listByMerchantStmt = db.prepare(
+  'SELECT * FROM payments WHERE merchantAddress = ? ORDER BY createdAtMillis DESC'
+);
+const countAllStmt = db.prepare('SELECT COUNT(*) as total FROM payments');
+const countPendingStmt = db.prepare(
+  "SELECT COUNT(*) as cnt FROM payments WHERE status IN ('pending', 'confirming')"
+);
 
-function loadStore() {
-  try {
-    if (fs.existsSync(DATA_FILE)) {
-      const raw = fs.readFileSync(DATA_FILE, 'utf-8');
-      store = JSON.parse(raw);
-    }
-  } catch {
-    store = {};
-  }
+function rowToPayment(row: any): StoredPayment {
+  return {
+    ...row,
+    mintAddress: row.mintAddress ?? undefined,
+    webhookUrl: row.webhookUrl ?? undefined,
+  };
 }
-
-function saveStore() {
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(DATA_FILE, JSON.stringify(store, null, 2), 'utf-8');
-  } catch {
-    // Non-fatal
-  }
-}
-
-loadStore();
 
 export function createStoredPayment(payment: StoredPayment): StoredPayment {
-  store[payment.id] = payment;
-  saveStore();
+  insertStmt.run({
+    ...payment,
+    mintAddress: payment.mintAddress ?? null,
+    webhookUrl: payment.webhookUrl ?? null,
+    txSignature: payment.txSignature ?? null,
+  });
   return payment;
 }
 
 export function getStoredPayment(id: string): StoredPayment | null {
-  const p = store[id];
-  if (!p) return null;
-  if (p.status === 'pending' && p.expiresAtMillis > 0 && Date.now() > p.expiresAtMillis) {
-    p.status = 'expired';
-    saveStore();
+  const row = getByIdStmt.get(id) as any;
+  if (!row) return null;
+  if (row.status === 'pending' && row.expiresAtMillis > 0 && Date.now() > row.expiresAtMillis) {
+    updateStatusStmt.run('expired', id);
+    row.status = 'expired';
   }
-  return p;
+  return rowToPayment(row);
 }
 
 export function updateStoredPayment(
   id: string,
   patch: Partial<StoredPayment>
 ): StoredPayment | null {
-  const existing = store[id];
+  const existing = getByIdStmt.get(id) as any;
   if (!existing) return null;
-  const updated = { ...existing, ...patch };
-  store[id] = updated;
-  saveStore();
-  return updated;
+  const merged = { ...existing, ...patch };
+  updateStmt.run({
+    id,
+    status: merged.status,
+    txSignature: merged.txSignature ?? null,
+    note: merged.note,
+    tokenSymbol: merged.tokenSymbol,
+    tokenAmount: merged.tokenAmount,
+    totalUsdcAmount: merged.totalUsdcAmount,
+  });
+  return rowToPayment(merged);
 }
 
 export function listMerchantPayments(merchantAddress: string): StoredPayment[] {
+  const rows = listByMerchantStmt.all(merchantAddress) as any[];
   const now = Date.now();
-  let dirty = false;
-  const rows: StoredPayment[] = [];
-
-  for (const p of Object.values(store)) {
-    if (p.merchantAddress === merchantAddress) {
-      if (p.status === 'pending' && p.expiresAtMillis > 0 && now > p.expiresAtMillis) {
-        p.status = 'expired';
-        dirty = true;
-      }
-      rows.push(p);
+  for (const row of rows) {
+    if (row.status === 'pending' && row.expiresAtMillis > 0 && now > row.expiresAtMillis) {
+      updateStatusStmt.run('expired', row.id);
+      row.status = 'expired';
     }
   }
-
-  if (dirty) saveStore();
-  return rows.sort((a, b) => b.createdAtMillis - a.createdAtMillis);
+  return rows.map(rowToPayment);
 }
 
 export function getPaymentCounts() {
-  const all = Object.values(store);
-  const pending = all.filter((p) => p.status === 'pending' || p.status === 'confirming').length;
-  return { total: all.length, pending };
+  const total = (countAllStmt.get() as any).total;
+  const pending = (countPendingStmt.get() as any).cnt;
+  return { total, pending };
 }
