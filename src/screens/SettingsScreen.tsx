@@ -7,6 +7,7 @@ import {
   Pressable,
   TextInput,
   ActivityIndicator,
+  Alert,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -18,6 +19,7 @@ import { CoinGeckoAttribution } from '../components/CoinGeckoAttribution';
 import { CheckIcon, CloseIcon, CopyIcon } from '../components/Icons';
 import { useAppStore } from '../store/useAppStore';
 import { isValidSolanaAddress, shortenAddress } from '../services/wallet';
+import { pinPortfolioWidget } from '../services/nfc';
 
 interface Props {
   onClose?: () => void;
@@ -302,6 +304,37 @@ export function SettingsScreen({ onClose }: Props) {
               keyboardType="url"
             />
           </View>
+        </View>
+
+        {/* Android Home Screen Widget */}
+        <View style={styles.card}>
+          <Text style={styles.heading}>Android Home Screen Widget</Text>
+          <Text style={styles.helperText}>
+            Pin your live CoinGecko portfolio value, 24h PnL, and top 3 tokens directly onto your
+            phone's home screen.
+          </Text>
+          <Pressable
+            onPress={async () => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+              const ok = await pinPortfolioWidget();
+              if (!ok) {
+                Alert.alert(
+                  'Add Manually',
+                  'Long-press your Android home screen → Widgets → AnyPay → drag "AnyPay Portfolio" onto your wallpaper.'
+                );
+              }
+            }}
+            style={({ pressed }) => [pressed && { opacity: 0.85 }]}
+          >
+            <LinearGradient
+              colors={[...Gradients.accent]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
+              style={styles.gradientBtn}
+            >
+              <Text style={styles.gradientBtnText}>Add Widget to Home Screen</Text>
+            </LinearGradient>
+          </Pressable>
         </View>
 
         {/* Data Sources */}

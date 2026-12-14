@@ -6,6 +6,7 @@ interface AnyPayNfcNative {
   stopBroadcasting(): Promise<boolean>;
   startReader(): Promise<boolean>;
   stopReader(): Promise<boolean>;
+  pinPortfolioWidget(): Promise<boolean>;
 }
 
 const nativeNfc: AnyPayNfcNative | undefined =
@@ -75,4 +76,13 @@ export function subscribeNfcRead(onUri: (uri: string) => void): () => void {
     }
   });
   return () => sub.remove();
+}
+
+export async function pinPortfolioWidget(): Promise<boolean> {
+  if (!nativeNfc) return false;
+  try {
+    return await nativeNfc.pinPortfolioWidget();
+  } catch {
+    return false;
+  }
 }

@@ -144,12 +144,15 @@ class AnyPayNfcHceService : HostApduService() {
 const NFC_MODULE_KT = `package com.anypay.mobile.nfc
 
 import android.app.Activity
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.nfc.NdefMessage
 import android.nfc.NdefRecord
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.nfc.tech.IsoDep
 import android.nfc.tech.Ndef
+import android.os.Build
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -252,6 +255,26 @@ class AnyPayNfcModule(private val reactContext: ReactApplicationContext) :
             }
         } else {
             promise.resolve(true)
+        }
+    }
+
+    @ReactMethod
+    fun pinPortfolioWidget(promise: Promise) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            promise.resolve(false)
+            return
+        }
+        try {
+            val mgr = AppWidgetManager.getInstance(reactContext)
+            if (!mgr.isRequestPinAppWidgetSupported) {
+                promise.resolve(false)
+                return
+            }
+            val provider = ComponentName(reactContext, "com.anypay.mobile.widget.PortfolioWidget")
+            val accepted = mgr.requestPinAppWidget(provider, null, null)
+            promise.resolve(accepted)
+        } catch (e: Exception) {
+            promise.reject("PIN_WIDGET_ERR", e.message ?: "Unable to pin widget")
         }
     }
 
