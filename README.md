@@ -18,32 +18,40 @@ Download the latest APK from [GitHub Releases](../../releases) and install on a 
 ## Features
 
 - **Onboarding** — Welcome screen with feature overview and one-tap wallet connection via Mobile Wallet Adapter
-- **Home Dashboard** — Emerald balance card, 24h portfolio PnL (per-token breakdown), quick actions (Scan & Pay, Send, Receive, Charge), live token holdings with USD values, recent transaction strip
-- **Scan & Pay** — Camera QR scanner + clipboard paste for Solana Pay URIs. Direct SOL/SPL transfers and atomic Jupiter Swap-to-Pay (pay with BONK, receive as USDC)
+- **Home Dashboard** — Emerald balance card with Seeker Genesis detection, live Solana market ticker (including `SKR`), 24h portfolio PnL, quick actions (Scan & Pay, Send, Receive, Charge, Alerts), real token logos across all wallet holdings, and recent transaction strip
+- **Portfolio & PnL (Long Tail Onchain)** — Live total portfolio value, **Realised & Unrealised PnL** via CoinGecko Onchain Wallet PnL, expandable per-token analytics with plain-English market insights, 7d CoinGecko Market & Onchain DEX Pool OHLCV charts, GT security score, DEX liquidity, holder count, top-10 concentration, mint/freeze authority, and 24h buys/sells
+- **Scan Before You Buy (CoinGecko Onchain Inspector)** — Point your camera at a token QR, paste any of 51M+ Solana token mints, or pick a live **Trending Long-Tail Solana Pool** to inspect GT security score, safety verdict, DEX liquidity, pool age, mint/freeze authority, 7d DEX chart, 24h buy/sell pressure, top 5 holders, and recent live DEX trades
+- **Scan & Pay** — Camera QR scanner + clipboard paste for Solana Pay URIs. Direct SOL/SPL transfers and atomic Jupiter Swap-to-Pay (pay with any SPL token, merchant settles in USDC)
 - **Send & Receive** — Send any token (SOL + SPL, MAX button, address validation, on-chain memo). Receive via QR code, copy, or share
-- **Merchant Charge (POS)** — Enter a fiat amount in NGN, USD, GBP, EUR, or PHP. Live conversion to USDC. Generates Solana Pay QR with reference key. Real-time on-chain confirmation polling
-- **Price Alerts** — Search any of CoinGecko's 51M+ tokens. Set price-above or price-below thresholds. Push notification when triggered, with one-tap swap from notification
+- **Merchant Charge (POS)** — Enter a fiat amount in NGN, USD, GBP, EUR, or PHP. Live CoinGecko conversion to USDC. Generates Solana Pay QR with reference key and real-time on-chain confirmation polling
+- **Smart Onchain Alerts (9 Conditions)** — Search CoinGecko's 21k+ coins AND 51M+ long-tail Solana DEX tokens by symbol or mint address. Set alerts on price above/below, 24h % gain/drop, volume spike, market cap above/below, **DEX liquidity below**, and **top-10 holder concentration above** — with Expo push notifications
 - **Crypto ↔ Fiat Converter** — Bidirectional calculator (SOL/USDC/USDT/BONK/JUP/WIF ↔ USD/NGN/GBP/EUR/PHP) with multi-currency comparison table
 - **Activity & Receipts** — Filterable payment history with in-app receipts, copyable signatures, share, and Solana Explorer links
 - **Home-Screen Portfolio Widget** — Native Android widget showing portfolio value, 24h PnL, and top 3 token holdings. Stays current with live CoinGecko data. Long-press home screen → Add widget → AnyPay Portfolio
 - **Gasless Transfers** — Users pay gas in USDC via Kora paymaster. No SOL balance required
-- **Settings** — Cluster toggle (mainnet/devnet), merchant name, wallet address, backend URL, RPC config
+- **Settings** — Cluster toggle (mainnet/devnet), merchant name, wallet address, Seeker Genesis badge, and RPC status
 
 ---
 
-## How CoinGecko API Is Used
+## How CoinGecko API Is Used (Long Tail + Onchain Stack)
 
-CoinGecko data is core to every screen. All calls go through our backend proxy — no API key in the APK.
+CoinGecko's **Long Tail Onchain & Market API** (Analyst plan) is at the core of every screen. All requests go through our headless backend proxy (`https://anypay.kikhaus.com`) — **zero API keys ever ship in the APK**.
 
-| Endpoint | Where it's used |
+| CoinGecko Endpoint | Where it's used |
 |---|---|
-| `/simple/price` | Live token prices (SOL, USDC, USDT, BONK, JUP, WIF, SKR) in USD, NGN, GBP, EUR, PHP — powers the Home dashboard, Charge POS fiat→USDC conversion, Converter calculator, and price alert monitoring |
-| `/search` | Token search on the Alerts screen — users can find any of 51M+ tokens to set alerts on |
-| `/coins/{id}/ohlc` | OHLCV candle data for token charts (1d, 7d, 30d, 90d) |
-| `/simple/price` (batch) | 60-second alert engine polls prices for all active alerts across any CoinGecko-listed token |
-| Derived: Portfolio PnL | 24h unrealised PnL per token and total, calculated from `price_change_percentage_24h` via CoinGecko price data |
+| `/onchain/wallets/{address}/pnl?networks=solana` | **Realised & Unrealised Wallet PnL** + per-token avg entry/realised stats in Portfolio & PnL |
+| `/onchain/simple/networks/solana/token_price/{mints}` | Live USD prices, 24h %, 24h volume, market cap, and DEX liquidity across **51M+ long-tail Solana tokens** (including `SKR` ticker, unindexed wallet holdings, and onchain alerts) |
+| `/onchain/networks/solana/tokens/{mint}?include=top_pools` | Deepest Solana DEX pool reserve, pool age, 5m/1h/6h/24h volume & buy/sell counts in Portfolio PnL and Scan Before You Buy |
+| `/onchain/networks/solana/tokens/{mint}/info` | **GT Security Score (0–100)**, `gt_verified`, holder count, top-10 concentration, mint/freeze authority, honeypot check, and top-holder alerts |
+| `/onchain/networks/solana/tokens/{mint}/top_holders` | Top 5 onchain holders breakdown (rank, wallet, share %, USD value) in Scan Before You Buy |
+| `/onchain/networks/solana/pools/{pool}/trades` | Live recent DEX trades (buy/sell, trader, USD size) in Scan Before You Buy |
+| `/onchain/networks/solana/pools/{pool}/ohlcv/{timeframe}` | 7-day DEX candlestick charts for **any** long-tail Solana token |
+| `/onchain/networks/solana/trending_pools` | Live **Trending Long-Tail Solana Pools** discovery strip in Scan Before You Buy |
+| `/onchain/search/pools?network=solana` & `/search` | Unified search across CoinGecko coins AND 51M+ Solana DEX tokens by name, symbol, or mint address on Alerts |
+| `/simple/price` & `/simple/token_price/solana` | Live fiat conversion (USD, NGN, GBP, EUR, PHP) for Charge POS, Converter, Home ticker, and 60-second Alert engine |
+| `/coins/{id}` & `/coins/solana/contract/{mint}` & `/coins/{id}/ohlc` | Market cap rank, ATH/ATL, 7d/30d/1y performance, circulating supply, sentiment, categories, and historical OHLC charts |
 
-**Attribution:** CoinGecko is credited on every screen where its data appears via a `CoinGeckoAttribution` component ("Powered by CoinGecko").
+**Attribution:** CoinGecko & CoinGecko Onchain (GeckoTerminal) are credited on every screen and widget where data appears via `CoinGeckoAttribution` (using official CoinGecko brand assets).
 
 ---
 
@@ -104,9 +112,11 @@ anypay-mobile/
 | `GET` | `/api/kora/status` | Kora paymaster availability |
 | `POST` | `/api/kora/estimate` | Estimate token gas fee |
 | `POST` | `/api/kora/send` | Submit to Kora for gasless broadcast |
-| `GET` | `/api/tokens/search` | Search CoinGecko (51M+ tokens) |
-| `GET` | `/api/tokens/ohlcv` | OHLCV candle data |
-| `POST` | `/api/alerts` | Create price alert |
+| `GET` | `/api/tokens/search` | Search CoinGecko coins + 51M+ Solana Onchain DEX tokens (by symbol or mint) |
+| `GET` | `/api/tokens/ohlcv` | OHLCV candles (CoinGecko coin ID OR Solana Onchain DEX pool) |
+| `GET` | `/api/tokens/analytics` | CoinGecko Market + CoinGecko Onchain (GT score, pools, top holders, live trades) + Jupiter |
+| `GET` | `/api/tokens/trending` | Live trending long-tail Solana DEX pools via CoinGecko Onchain |
+| `POST` | `/api/alerts` | Create alert (price, 24h %, volume, mcap, DEX liquidity, top-10 holders) |
 | `GET` | `/api/alerts` | List alerts by wallet |
 | `DELETE` | `/api/alerts/:id` | Delete alert |
 | `POST` | `/api/alerts/:id/dismiss` | Dismiss triggered alert |

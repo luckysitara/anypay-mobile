@@ -4,6 +4,7 @@ import {
   getConfig,
   getTokenPricesByContract,
   searchOnchainSolanaTokens,
+  getOnchainWalletPnl,
 } from './coingecko.js';
 
 export interface TokenPnlEntry {
@@ -16,6 +17,11 @@ export interface TokenPnlEntry {
   usdBalance: number;
   change24hPct: number;
   pnl24hUsd: number;
+  realizedPnlUsd?: number;
+  unrealizedPnlUsd?: number | null;
+  avgBuyPriceUsd?: number | null;
+  buyCount?: number;
+  sellCount?: number;
 }
 
 export interface PortfolioPnl {
@@ -24,14 +30,18 @@ export interface PortfolioPnl {
   totalPortfolioUsd: number;
   unrealisedPnl24hUsd: number;
   unrealisedPnl24hPct: number;
+  realizedPnlUsd: number | null;
+  allTimeUnrealizedPnlUsd: number | null;
+  pnlSource: 'coingecko_onchain' | 'coingecko_24h';
   tokens: TokenPnlEntry[];
   updatedAtMillis: number;
 }
 
 export async function getPortfolioPnl(address: string, cluster: Cluster): Promise<PortfolioPnl> {
-  const [rawTokens, rates] = await Promise.all([
+  const [rawTokens, rates, onchainPnl] = await Promise.all([
     getWalletTokenBalances(address, cluster),
     getLiveRates().catch(() => null),
+    cluster === 'mainnet-beta' ? getOnchainWalletPnl(address).catch(() => null) : Promise.resolve(null),
   ]);
 
   // Fetch CoinGecko contract + Onchain prices for any tokens not in SOLANA_TOKENS
@@ -71,6 +81,7 @@ export async function getPortfolioPnl(address: string, cluster: Cluster): Promis
     totalPnl24h += pnl24hUsd;
     totalValueYesterday += usdBalance - pnl24hUsd;
 
+    const ocStat = onchainPnl?.tokenStats[t.mintAddress];
     return {
       symbol: t.symbol,
       name: t.name,
@@ -81,6 +92,16 @@ export async function getPortfolioPnl(address: string, cluster: Cluster): Promis
       usdBalance,
       change24hPct,
       pnl24hUsd: Number(pnl24hUsd.toFixed(6)),
+      ...(ocStat
+        ? {
+            realizedPnlUsd: Number(ocStat.realizedPnlUsd.toFixed(2)),
+            unrealizedPnlUsd:
+              ocStat.unrealizedPnlUsd != null ? Number(ocStat.unrealizedPnlUsd.toFixed(2)) : null,
+            avgBuyPriceUsd: ocStat.avgBuyPriceUsd,
+            buyCount: ocStat.buyCount,
+            sellCount: ocStat.sellCount,
+          }
+        : {}),
     };
   });
 
@@ -92,6 +113,9 @@ export async function getPortfolioPnl(address: string, cluster: Cluster): Promis
     totalPortfolioUsd: Number(totalPortfolioUsd.toFixed(2)),
     unrealisedPnl24hUsd: Number(totalPnl24h.toFixed(2)),
     unrealisedPnl24hPct: Number(pnlPct.toFixed(2)),
+    realizedPnlUsd: onchainPnl ? Number(onchainPnl.totalRealizedPnlUsd.toFixed(2)) : null,
+    allTimeUnrealizedPnlUsd: onchainPnl ? Number(onchainPnl.totalUnrealizedPnlUsd.toFixed(2)) : null,
+    pnlSource: onchainPnl && onchainPnl.totalTokensTracked > 0 ? 'coingecko_onchain' : 'coingecko_24h',
     tokens: tokens
       .filter((t) => t.usdBalance > 0.001)
       .sort((a, b) => b.usdBalance - a.usdBalance),

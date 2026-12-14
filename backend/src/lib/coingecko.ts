@@ -313,6 +313,15 @@ export interface OnchainTopHolder {
   valueUsd: number;
 }
 
+export interface OnchainRecentTrade {
+  kind: 'buy' | 'sell';
+  volumeUsd: number;
+  priceUsd: number;
+  timestamp: string;
+  txHash: string;
+  trader: string;
+}
+
 export interface CoinGeckoOnchainAnalytics {
   address: string;
   name: string;
@@ -342,6 +351,8 @@ export interface CoinGeckoOnchainAnalytics {
   topPoolsCount: number;
   // Top Holders (/top_holders)
   topHolders: OnchainTopHolder[];
+  // Recent DEX Trades (/pools/{pool}/trades)
+  recentTrades: OnchainRecentTrade[];
 }
 
 const onchainAnalyticsCache = new Map<
@@ -441,6 +452,42 @@ export async function getOnchainTokenAnalytics(
   const rawDevPct = infoAttrs?.developer_holding_percentage;
   const devPctNum = rawDevPct != null ? parseFloat(String(rawDevPct)) : NaN;
 
+  // Fetch recent live DEX trades for the deepest pool (/onchain/networks/solana/pools/{pool}/trades)
+  let recentTrades: OnchainRecentTrade[] = [];
+  if (topPool?.address) {
+    try {
+      const trRes = await fetch(
+        `${baseUrl}/onchain/networks/solana/pools/${encodeURIComponent(topPool.address)}/trades`,
+        { headers, signal: AbortSignal.timeout(5000) }
+      );
+      if (trRes.ok) {
+        const trJson = (await trRes.json()) as any;
+        const rawTrades: any[] = trJson?.data ?? [];
+        recentTrades = rawTrades
+          .filter((t) => !t?.attributes?.is_anomalous)
+          .slice(0, 6)
+          .map((t) => {
+            const a = t.attributes ?? {};
+            const kind: 'buy' | 'sell' = a.kind === 'buy' ? 'buy' : 'sell';
+            const priceUsd =
+              kind === 'buy'
+                ? parseFloat(a.price_to_in_usd ?? '0') || 0
+                : parseFloat(a.price_from_in_usd ?? '0') || 0;
+            return {
+              kind,
+              volumeUsd: parseFloat(a.volume_in_usd ?? '0') || 0,
+              priceUsd,
+              timestamp: String(a.block_timestamp ?? ''),
+              txHash: String(a.tx_hash ?? ''),
+              trader: String(a.tx_from_address ?? ''),
+            };
+          });
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
   const data: CoinGeckoOnchainAnalytics = {
     address: tokenAttrs?.address ?? infoAttrs?.address ?? mint,
     name: tokenAttrs?.name ?? infoAttrs?.name ?? '',
@@ -472,10 +519,157 @@ export async function getOnchainTokenAnalytics(
     topPool,
     topPoolsCount: includedPools.length,
     topHolders,
+    recentTrades,
   };
 
   onchainAnalyticsCache.set(mint, { data, at: Date.now() });
   return data;
+}
+
+// CoinGecko Onchain Wallet PnL (/onchain/wallets/{address}/pnl?networks=solana)
+export interface OnchainWalletTokenStat {
+  address: string;
+  symbol: string;
+  name: string;
+  realizedPnlUsd: number;
+  unrealizedPnlUsd: number | null;
+  avgBuyPriceUsd: number | null;
+  buyCount: number;
+  sellCount: number;
+}
+
+export interface OnchainWalletPnl {
+  totalRealizedPnlUsd: number;
+  totalUnrealizedPnlUsd: number;
+  totalTokensTracked: number;
+  tokenStats: Record<string, OnchainWalletTokenStat>;
+}
+
+const walletPnlCache = new Map<string, { data: OnchainWalletPnl | null; at: number }>();
+const WALLET_PNL_TTL = 60_000;
+
+export async function getOnchainWalletPnl(
+  walletAddress: string
+): Promise<OnchainWalletPnl | null> {
+  const cached = walletPnlCache.get(walletAddress);
+  if (cached && Date.now() - cached.at < WALLET_PNL_TTL) return cached.data;
+
+  const { baseUrl, headers } = getConfig();
+  try {
+    const url = `${baseUrl}/onchain/wallets/${encodeURIComponent(walletAddress)}/pnl?networks=solana`;
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return null;
+    const json = (await res.json()) as any;
+    const attrs = json?.data?.attributes;
+    if (!attrs) return null;
+
+    const tokenStats: Record<string, OnchainWalletTokenStat> = {};
+    for (const ts of attrs.token_stats ?? []) {
+      if (!ts?.address) continue;
+      const unreal = ts.unrealized_pnl_usd != null ? parseFloat(String(ts.unrealized_pnl_usd)) : NaN;
+      const avgBuy =
+        ts.average_buy_price_usd != null ? parseFloat(String(ts.average_buy_price_usd)) : NaN;
+      tokenStats[ts.address] = {
+        address: ts.address,
+        symbol: ts.symbol ?? '',
+        name: ts.name ?? '',
+        realizedPnlUsd: parseFloat(String(ts.realized_pnl_usd ?? '0')) || 0,
+        unrealizedPnlUsd: Number.isFinite(unreal) ? unreal : null,
+        avgBuyPriceUsd: Number.isFinite(avgBuy) ? avgBuy : null,
+        buyCount: Number(ts.total_buy_count ?? 0),
+        sellCount: Number(ts.total_sell_count ?? 0),
+      };
+    }
+
+    const result: OnchainWalletPnl = {
+      totalRealizedPnlUsd: parseFloat(String(attrs.total_realized_pnl_usd ?? '0')) || 0,
+      totalUnrealizedPnlUsd: parseFloat(String(attrs.total_unrealized_pnl_usd ?? '0')) || 0,
+      totalTokensTracked: Number(attrs.total_tokens ?? 0),
+      tokenStats,
+    };
+
+    walletPnlCache.set(walletAddress, { data: result, at: Date.now() });
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+// Trending Long-Tail Solana DEX Pools (/onchain/networks/solana/trending_pools)
+export interface TrendingSolanaPool {
+  poolAddress: string;
+  mintAddress: string;
+  symbol: string;
+  name: string;
+  pairName: string;
+  imageUrl: string;
+  priceUsd: number;
+  change24hPct: number;
+  volume24hUsd: number;
+  reserveUsd: number;
+  buys24h: number;
+  sells24h: number;
+}
+
+let cachedTrending: { data: TrendingSolanaPool[]; at: number } | null = null;
+const TRENDING_TTL = 60_000;
+
+export async function getTrendingSolanaPools(): Promise<TrendingSolanaPool[]> {
+  if (cachedTrending && Date.now() - cachedTrending.at < TRENDING_TTL) {
+    return cachedTrending.data;
+  }
+
+  const { baseUrl, headers } = getConfig();
+  try {
+    const url = `${baseUrl}/onchain/networks/solana/trending_pools?include=base_token`;
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return cachedTrending?.data ?? [];
+    const json = (await res.json()) as any;
+    const pools: any[] = json?.data ?? [];
+    const included: any[] = json?.included ?? [];
+
+    const tokenById = new Map<string, any>();
+    for (const item of included) {
+      if (item?.type === 'token' && item?.id) {
+        tokenById.set(item.id, item.attributes);
+      }
+    }
+
+    const seen = new Set<string>();
+    const results: TrendingSolanaPool[] = [];
+
+    for (const pool of pools) {
+      const baseRef: string | undefined = pool?.relationships?.base_token?.data?.id;
+      const tAttrs = baseRef ? tokenById.get(baseRef) : null;
+      const mintAddress: string =
+        tAttrs?.address ?? (baseRef ? baseRef.replace(/^solana_/, '') : '');
+      if (!mintAddress || seen.has(mintAddress)) continue;
+      seen.add(mintAddress);
+
+      const a = pool?.attributes ?? {};
+      const symbolFromPair = String(a.name ?? '').split('/')[0]?.trim() ?? '';
+      results.push({
+        poolAddress: String(a.address ?? ''),
+        mintAddress,
+        symbol: tAttrs?.symbol || symbolFromPair || mintAddress.slice(0, 6),
+        name: tAttrs?.name || symbolFromPair || mintAddress.slice(0, 8),
+        pairName: String(a.name ?? ''),
+        imageUrl: tAttrs?.image_url || '',
+        priceUsd: parseFloat(a.base_token_price_usd ?? '0') || 0,
+        change24hPct: parseFloat(a.price_change_percentage?.h24 ?? '0') || 0,
+        volume24hUsd: parseFloat(a.volume_usd?.h24 ?? '0') || 0,
+        reserveUsd: parseFloat(a.reserve_in_usd ?? '0') || 0,
+        buys24h: Number(a.transactions?.h24?.buys ?? 0),
+        sells24h: Number(a.transactions?.h24?.sells ?? 0),
+      });
+      if (results.length >= 10) break;
+    }
+
+    cachedTrending = { data: results, at: Date.now() };
+    return results;
+  } catch {
+    return cachedTrending?.data ?? [];
+  }
 }
 
 export async function getOnchainPoolOhlcv(

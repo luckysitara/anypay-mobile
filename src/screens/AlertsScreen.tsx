@@ -18,6 +18,7 @@ import * as Haptics from 'expo-haptics';
 import { Colors, Gradients } from '../theme/colors';
 import { Fonts } from '../theme/typography';
 import { useAppStore } from '../store/useAppStore';
+import { CoinGeckoAttribution } from '../components/CoinGeckoAttribution';
 import {
   BellIcon,
   SearchIcon,
@@ -45,6 +46,8 @@ const ALERT_TYPE_OPTIONS: { value: AlertType; label: string; icon: 'up' | 'down'
   { value: 'volume_above', label: 'Volume spike above', icon: 'up', hint: 'Notify when 24h trading volume exceeds a target', unit: 'USD' },
   { value: 'mcap_above', label: 'Market cap above', icon: 'up', hint: 'Notify when market cap rises above a target', unit: 'USD' },
   { value: 'mcap_below', label: 'Market cap below', icon: 'down', hint: 'Notify when market cap drops below a target', unit: 'USD' },
+  { value: 'liquidity_below', label: 'DEX liquidity below', icon: 'down', hint: 'CoinGecko Onchain: warn if Solana pool liquidity drops below USD target', unit: 'USD' },
+  { value: 'top_holder_above', label: 'Top 10 holders above', icon: 'up', hint: 'CoinGecko Onchain: warn if top 10 wallets hold more than % of supply', unit: '%' },
 ];
 
 export function AlertsScreen() {
@@ -152,10 +155,17 @@ export function AlertsScreen() {
     setCreating(true);
 
     try {
+      const isOnchainCondition =
+        alertType === 'liquidity_below' || alertType === 'top_holder_above';
+      const tokenIdForBackend =
+        isOnchainCondition && selectedToken.mintAddress
+          ? `solana:${selectedToken.mintAddress}`
+          : selectedToken.id;
+
       await createAlertOnBackend(
         {
           walletAddress: walletSession.publicKeyBase58,
-          tokenCoinGeckoId: selectedToken.id,
+          tokenCoinGeckoId: tokenIdForBackend,
           tokenSymbol: selectedToken.symbol.toUpperCase(),
           alertType,
           threshold,
@@ -294,6 +304,10 @@ export function AlertsScreen() {
             <ActivityIndicator size="large" color={Colors.emerald} />
           </View>
         )}
+
+        <View style={{ marginTop: 16 }}>
+          <CoinGeckoAttribution variant="banner" isOnChainData />
+        </View>
       </ScrollView>
 
       {/* Create Alert Modal */}
@@ -372,7 +386,11 @@ export function AlertsScreen() {
                       </Text>
                       <Text style={styles.tokenSymbol}>
                         {token.symbol.toUpperCase()}
-                        {token.market_cap_rank ? ` · #${token.market_cap_rank}` : ''}
+                        {token.market_cap_rank
+                          ? ` · #${token.market_cap_rank}`
+                          : token.isOnchain
+                          ? ' · Solana DEX'
+                          : ''}
                       </Text>
                     </View>
                     <ChevronRightIcon size={14} color={Colors.textMuted} />
@@ -432,11 +450,17 @@ export function AlertsScreen() {
             </Text>
             <View style={styles.thresholdWrap}>
               <Text style={styles.dollarSign}>
-                {alertType.includes('pct') ? '%' : '$'}
+                {alertType.includes('pct') || alertType === 'top_holder_above' ? '%' : '$'}
               </Text>
               <TextInput
                 style={styles.thresholdInput}
-                placeholder={alertType.includes('pct') ? '5.0' : '0.00'}
+                placeholder={
+                  alertType === 'top_holder_above'
+                    ? '60'
+                    : alertType.includes('pct')
+                    ? '5.0'
+                    : '0.00'
+                }
                 placeholderTextColor={Colors.textMuted}
                 value={thresholdInput}
                 onChangeText={setThresholdInput}
@@ -487,12 +511,16 @@ function AlertCard({
       case 'volume_above': return `24h vol > $${alert.threshold.toLocaleString()}`;
       case 'mcap_above': return `MCap > $${alert.threshold.toLocaleString()}`;
       case 'mcap_below': return `MCap < $${alert.threshold.toLocaleString()}`;
+      case 'liquidity_below': return `DEX Liq < $${alert.threshold.toLocaleString()}`;
+      case 'top_holder_above': return `Top 10 Holders > ${alert.threshold}%`;
       default: return `${alert.alertType} ${alert.threshold}`;
     }
   })();
   const currentText = (() => {
     if (alert.currentValue == null) return null;
-    if (alert.alertType.includes('pct')) return `Now: ${alert.currentValue.toFixed(1)}%`;
+    if (alert.alertType.includes('pct') || alert.alertType === 'top_holder_above') {
+      return `Now: ${alert.currentValue.toFixed(1)}%`;
+    }
     return `Now: $${alert.currentValue.toLocaleString()}`;
   })();
 

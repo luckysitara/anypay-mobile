@@ -20,7 +20,9 @@ import { CloseIcon, CopyIcon, ScanIcon } from './Icons';
 import {
   fetchTokenAnalytics,
   fetchOhlcv,
+  fetchTrendingSolanaPools,
   type TokenAnalytics,
+  type TrendingSolanaPool,
 } from '../services/api';
 import { isValidSolanaAddress, shortenAddress } from '../services/wallet';
 
@@ -124,6 +126,16 @@ export function TokenInspectorModal({
   const [error, setError] = useState<string | null>(null);
   const [analytics, setAnalytics] = useState<TokenAnalytics | null>(null);
   const [candles, setCandles] = useState<number[][]>([]);
+  const [trendingPools, setTrendingPools] = useState<TrendingSolanaPool[]>([]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    fetchTrendingSolanaPools(overrideUrl).then((pools) => {
+      if (active) setTrendingPools(pools);
+    });
+    return () => { active = false; };
+  }, [visible, overrideUrl]);
 
   const runInspect = useCallback(
     async (mintRaw: string) => {
@@ -504,15 +516,95 @@ export function TokenInspectorModal({
                   ))}
                 </View>
               ) : null}
+
+              {/* Recent Live DEX Trades */}
+              {oc?.recentTrades && oc.recentTrades.length > 0 ? (
+                <View style={s.card}>
+                  <View style={s.cardRowHead}>
+                    <Text style={s.cardHead}>Recent Live DEX Trades</Text>
+                    <CoinGeckoAttribution variant="badge" isOnChainData />
+                  </View>
+                  {oc.recentTrades.map((tr, idx) => {
+                    const isBuy = tr.kind === 'buy';
+                    return (
+                      <View key={`${tr.txHash}-${idx}`} style={s.holderRow}>
+                        <View
+                          style={[
+                            s.tradePill,
+                            { backgroundColor: isBuy ? Colors.emeraldBg : '#FEF2F2' },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              s.tradePillText,
+                              { color: isBuy ? Colors.emeraldDark : Colors.red },
+                            ]}
+                          >
+                            {isBuy ? 'BUY' : 'SELL'}
+                          </Text>
+                        </View>
+                        <Text style={s.holderAddr} numberOfLines={1}>
+                          {shortenAddress(tr.trader)}
+                        </Text>
+                        <Text style={s.holderPct}>
+                          {tr.volumeUsd >= 1
+                            ? `$${tr.volumeUsd.toLocaleString('en-US', { maximumFractionDigits: 2 })}`
+                            : `$${tr.volumeUsd.toFixed(3)}`}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              ) : null}
             </View>
           ) : (
-            <View style={s.centerCard}>
-              <Text style={s.emptyTitle}>Inspect Any of 51M+ Onchain Tokens</Text>
-              <Text style={s.emptySub}>
-                Scan a token QR code, paste a Solana mint address, or tap a token above to inspect
-                real-time DEX liquidity, pool age, GT security score, mint/freeze authority, and top
-                holders before trading.
-              </Text>
+            <View style={{ gap: 12 }}>
+              <View style={s.centerCard}>
+                <Text style={s.emptyTitle}>Inspect Any of 51M+ Onchain Tokens</Text>
+                <Text style={s.emptySub}>
+                  Scan a token QR code, paste a Solana mint address, or pick a live trending pool
+                  below to check DEX liquidity, pool age, GT security score, mint/freeze authority,
+                  live trades, and top holders.
+                </Text>
+              </View>
+
+              {trendingPools.length > 0 ? (
+                <View style={s.card}>
+                  <View style={s.cardRowHead}>
+                    <Text style={s.cardHead}>Trending Long-Tail Solana Pools</Text>
+                    <CoinGeckoAttribution variant="badge" isOnChainData />
+                  </View>
+                  {trendingPools.slice(0, 6).map((pool) => {
+                    const up = pool.change24hPct >= 0;
+                    return (
+                      <Pressable
+                        key={pool.poolAddress || pool.mintAddress}
+                        onPress={() => {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                          runInspect(pool.mintAddress);
+                        }}
+                        style={({ pressed }) => [s.trendingRow, pressed && { opacity: 0.72 }]}
+                      >
+                        <TokenBadge symbol={pool.symbol} logoUri={pool.imageUrl} size={34} />
+                        <View style={{ flex: 1 }}>
+                          <Text style={s.trendingSymbol} numberOfLines={1}>
+                            {pool.symbol} <Text style={s.trendingPair}>· {pool.pairName}</Text>
+                          </Text>
+                          <Text style={s.trendingMeta}>
+                            Liq {fmtCompact(pool.reserveUsd)} · Vol {fmtCompact(pool.volume24hUsd)}
+                          </Text>
+                        </View>
+                        <View style={{ alignItems: 'flex-end' }}>
+                          <Text style={s.trendingPrice}>{fmtPrice(pool.priceUsd)}</Text>
+                          <Text style={[s.trendingPct, { color: up ? Colors.green : Colors.red }]}>
+                            {up ? '▲' : '▼'} {Math.abs(pool.change24hPct).toFixed(1)}%
+                          </Text>
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
             </View>
           )}
 
@@ -712,4 +804,19 @@ const s = StyleSheet.create({
   holderRank: { fontFamily: Fonts.mono, fontSize: 12, color: Colors.textMuted, width: 24 },
   holderAddr: { flex: 1, fontFamily: Fonts.mono, fontSize: 12, color: Colors.textPrimary },
   holderPct: { fontFamily: Fonts.bold, fontSize: 12, color: Colors.textPrimary },
+  tradePill: { borderRadius: 6, paddingHorizontal: 7, paddingVertical: 2 },
+  tradePillText: { fontFamily: Fonts.bold, fontSize: 10 },
+  trendingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+    borderTopColor: Colors.border,
+  },
+  trendingSymbol: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.textPrimary },
+  trendingPair: { fontFamily: Fonts.regular, fontSize: 11, color: Colors.textMuted },
+  trendingMeta: { fontFamily: Fonts.regular, fontSize: 11, color: Colors.textMuted, marginTop: 1 },
+  trendingPrice: { fontFamily: Fonts.bold, fontSize: 13, color: Colors.textPrimary },
+  trendingPct: { fontFamily: Fonts.semiBold, fontSize: 11, marginTop: 1 },
 });

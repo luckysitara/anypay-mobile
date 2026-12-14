@@ -395,7 +395,7 @@ export function HomeScreen() {
       ORCA: 'https://assets.coingecko.com/coins/images/17547/small/Orca_Logo.png',
       FIDA: 'https://assets.coingecko.com/coins/images/13395/small/bonfida.png',
       MNDE: 'https://assets.coingecko.com/coins/images/18867/small/MNDE.png',
-      SKR: 'https://arweave.net/MJrDkiJTmXMg1V6_YGcaGBit3dEbUfFCJnUbmBaRO64',
+      SKR: 'https://coin-images.coingecko.com/coins/images/70974/large/seeker-logo.jpg?1764922774',
     };
     const all = Object.entries(marketPrices)
       .filter(([, data]) => data && data.usdPrice > 0)
@@ -524,6 +524,21 @@ export function HomeScreen() {
                 ) : (
                   <EyeIcon size={15} color={Colors.onEmeraldSecondary} />
                 )}
+                {walletSession.hasSeekerGenesisToken ? (
+                  <View
+                    style={{
+                      backgroundColor: 'rgba(20, 241, 149, 0.25)',
+                      borderRadius: 999,
+                      paddingHorizontal: 7,
+                      paddingVertical: 2,
+                      marginLeft: 2,
+                    }}
+                  >
+                    <Text style={{ fontFamily: Fonts.bold, fontSize: 10, color: '#FFFFFF' }}>
+                      Seeker Genesis
+                    </Text>
+                  </View>
+                ) : null}
               </Pressable>
 
               {walletSession.connected ? (

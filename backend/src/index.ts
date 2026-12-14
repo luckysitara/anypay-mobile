@@ -7,6 +7,7 @@ import {
   getCoinGeckoTokenDetail,
   getOnchainTokenAnalytics,
   getOnchainPoolOhlcv,
+  getTrendingSolanaPools,
 } from './lib/coingecko.js';
 import { getJupiterQuote } from './lib/jupiter.js';
 import {
@@ -745,6 +746,14 @@ setInterval(async () => {
         case 'mcap_below':
           body = `${alert.tokenSymbol} market cap below $${alert.threshold.toLocaleString()} — now $${cv.toLocaleString()}`;
           break;
+        case 'liquidity_below':
+          title = `${alert.tokenSymbol} Liquidity Alert`;
+          body = `${alert.tokenSymbol} DEX liquidity dropped below $${alert.threshold.toLocaleString()} — now $${cv.toLocaleString()}`;
+          break;
+        case 'top_holder_above':
+          title = `${alert.tokenSymbol} Whale Concentration Alert`;
+          body = `${alert.tokenSymbol} top 10 holders now hold ${cv.toFixed(1)}% (threshold: ${alert.threshold}%)`;
+          break;
       }
 
       if (alert.expoPushToken) {
@@ -763,6 +772,20 @@ setInterval(async () => {
     console.error('[alerts] check failed:', err?.message);
   }
 }, ALERT_CHECK_INTERVAL_MS);
+
+// 19. Trending Long-Tail Solana DEX Pools (CoinGecko Onchain API)
+app.get('/api/tokens/trending', async (req, res) => {
+  if (!checkRateLimit(`trending:${clientIp(req)}`, 30, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
+  try {
+    const pools = await getTrendingSolanaPools();
+    res.json({ source: 'coingecko_onchain', pools });
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || 'Failed to fetch trending Solana pools' });
+  }
+});
 
 // 18. Detailed token analytics — CoinGecko (primary) + Jupiter (Solana on-chain supplement)
 app.get('/api/tokens/analytics', async (req, res) => {

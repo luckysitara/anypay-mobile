@@ -489,6 +489,30 @@ export interface OnchainTopHolder {
   valueUsd: number;
 }
 
+export interface OnchainRecentTrade {
+  kind: 'buy' | 'sell';
+  volumeUsd: number;
+  priceUsd: number;
+  timestamp: string;
+  txHash: string;
+  trader: string;
+}
+
+export interface TrendingSolanaPool {
+  poolAddress: string;
+  mintAddress: string;
+  symbol: string;
+  name: string;
+  pairName: string;
+  imageUrl: string;
+  priceUsd: number;
+  change24hPct: number;
+  volume24hUsd: number;
+  reserveUsd: number;
+  buys24h: number;
+  sells24h: number;
+}
+
 export interface CoinGeckoOnchain {
   address: string;
   name: string;
@@ -515,6 +539,7 @@ export interface CoinGeckoOnchain {
   topPool: OnchainPoolSummary | null;
   topPoolsCount: number;
   topHolders: OnchainTopHolder[];
+  recentTrades?: OnchainRecentTrade[];
 }
 
 export interface TokenAnalytics {
@@ -535,6 +560,17 @@ export async function fetchTokenAnalytics(
     return res.data;
   } catch {
     return null;
+  }
+}
+
+export async function fetchTrendingSolanaPools(
+  overrideUrl?: string
+): Promise<TrendingSolanaPool[]> {
+  try {
+    const res = await client(overrideUrl).get('/api/tokens/trending');
+    return res.data?.pools ?? [];
+  } catch {
+    return [];
   }
 }
 

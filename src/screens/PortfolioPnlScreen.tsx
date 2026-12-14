@@ -417,6 +417,11 @@ export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
   const pnlUsd = displayTokens.reduce((sum, t) => sum + t.pnl24hUsd, 0);
   const pnlPct = totalUsd > 0 ? (pnlUsd / (totalUsd - pnlUsd)) * 100 : 0;
   const isUp = pnlUsd >= 0;
+  const realizedPnlUsd = portfolioPnl?.realizedPnlUsd ?? null;
+  const allTimeUnrealizedPnlUsd = portfolioPnl?.allTimeUnrealizedPnlUsd ?? null;
+  const hasOnchainPnl =
+    portfolioPnl?.pnlSource === 'coingecko_onchain' &&
+    (realizedPnlUsd !== null || allTimeUnrealizedPnlUsd !== null);
 
   return (
     <View style={st.root}>
@@ -452,6 +457,26 @@ export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
             </View>
             <Text style={st.summaryPeriod}>24h Unrealised PnL</Text>
           </View>
+          {hasOnchainPnl ? (
+            <View style={st.onchainPnlRow}>
+              <View style={st.onchainPnlChip}>
+                <Text style={st.onchainPnlLabel}>Realised PnL</Text>
+                <Text style={st.onchainPnlVal}>
+                  {hideBalances
+                    ? '••••'
+                    : `${(realizedPnlUsd ?? 0) >= 0 ? '+' : '-'}$${Math.abs(realizedPnlUsd ?? 0).toFixed(2)}`}
+                </Text>
+              </View>
+              <View style={st.onchainPnlChip}>
+                <Text style={st.onchainPnlLabel}>All-Time Unrealised</Text>
+                <Text style={st.onchainPnlVal}>
+                  {hideBalances
+                    ? '••••'
+                    : `${(allTimeUnrealizedPnlUsd ?? 0) >= 0 ? '+' : '-'}$${Math.abs(allTimeUnrealizedPnlUsd ?? 0).toFixed(2)}`}
+                </Text>
+              </View>
+            </View>
+          ) : null}
           {isLoadingPnl ? <ActivityIndicator size="small" color="#FFF" style={{ marginTop: 4 }} /> : null}
         </LinearGradient>
 
@@ -496,7 +521,7 @@ export function PortfolioPnlScreen({ onClose }: { onClose: () => void }) {
           })}
         </View>
 
-        <CoinGeckoAttribution variant="banner" />
+        <CoinGeckoAttribution variant="banner" isOnChainData />
         <View style={{ height: 32 }} />
       </ScrollView>
     </View>
@@ -524,6 +549,17 @@ const st = StyleSheet.create({
   summaryPill: { flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5 },
   summaryPillText: { fontFamily: Fonts.bold, fontSize: 13, color: '#FFF' },
   summaryPeriod: { fontFamily: Fonts.medium, fontSize: 12, color: 'rgba(255,255,255,0.7)' },
+  onchainPnlRow: { flexDirection: 'row', gap: 8, marginTop: 8 },
+  onchainPnlChip: {
+    flex: 1,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    gap: 2,
+  },
+  onchainPnlLabel: { fontFamily: Fonts.medium, fontSize: 10, color: 'rgba(255,255,255,0.78)' },
+  onchainPnlVal: { fontFamily: Fonts.bold, fontSize: 13, color: '#FFFFFF' },
 
   // Holdings
   sectionTitle: { fontFamily: Fonts.bold, fontSize: 16, color: Colors.textPrimary, paddingHorizontal: 2 },

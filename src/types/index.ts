@@ -86,7 +86,16 @@ export interface RateSnapshot {
   updatedAtMillis: number;
 }
 
-export type AlertType = 'price_above' | 'price_below' | 'pct_change_up' | 'pct_change_down' | 'volume_above' | 'mcap_above' | 'mcap_below';
+export type AlertType =
+  | 'price_above'
+  | 'price_below'
+  | 'pct_change_up'
+  | 'pct_change_down'
+  | 'volume_above'
+  | 'mcap_above'
+  | 'mcap_below'
+  | 'liquidity_below'
+  | 'top_holder_above';
 export type AlertStatus = 'active' | 'triggered' | 'dismissed';
 
 export interface PriceAlert {
@@ -112,6 +121,11 @@ export interface TokenPnlEntry {
   usdBalance: number;
   change24hPct: number;
   pnl24hUsd: number;
+  realizedPnlUsd?: number;
+  unrealizedPnlUsd?: number | null;
+  avgBuyPriceUsd?: number | null;
+  buyCount?: number;
+  sellCount?: number;
 }
 
 export interface PortfolioPnl {
@@ -120,6 +134,9 @@ export interface PortfolioPnl {
   totalPortfolioUsd: number;
   unrealisedPnl24hUsd: number;
   unrealisedPnl24hPct: number;
+  realizedPnlUsd?: number | null;
+  allTimeUnrealizedPnlUsd?: number | null;
+  pnlSource?: 'coingecko_onchain' | 'coingecko_24h';
   tokens: TokenPnlEntry[];
   updatedAtMillis: number;
 }

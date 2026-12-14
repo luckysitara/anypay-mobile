@@ -1,7 +1,20 @@
 import db from './db.js';
-import { getConfig, getOnchainTokenPrices } from './coingecko.js';
+import {
+  getConfig,
+  getOnchainTokenPrices,
+  getOnchainTokenAnalytics,
+} from './coingecko.js';
 
-export type AlertType = 'price_above' | 'price_below' | 'pct_change_up' | 'pct_change_down' | 'volume_above' | 'mcap_above' | 'mcap_below';
+export type AlertType =
+  | 'price_above'
+  | 'price_below'
+  | 'pct_change_up'
+  | 'pct_change_down'
+  | 'volume_above'
+  | 'mcap_above'
+  | 'mcap_below'
+  | 'liquidity_below'
+  | 'top_holder_above';
 export type AlertStatus = 'active' | 'triggered' | 'dismissed';
 
 export interface PriceAlert {
@@ -115,7 +128,10 @@ export async function checkAlerts(): Promise<PriceAlert[]> {
     .map((id) => id.slice('solana:'.length));
 
   const BATCH_SIZE = 200;
-  const dataMap: Record<string, { price: number; pct24h?: number; vol24h?: number; mcap?: number }> = {};
+  const dataMap: Record<
+    string,
+    { price: number; pct24h?: number; vol24h?: number; mcap?: number; liquidity?: number; top10Pct?: number }
+  > = {};
   const { baseUrl, headers } = getConfig();
 
   for (let i = 0; i < standardIds.length; i += BATCH_SIZE) {
@@ -151,11 +167,39 @@ export async function checkAlerts(): Promise<PriceAlert[]> {
             pct24h: oc.change24hPct,
             vol24h: oc.volume24hUsd,
             mcap: oc.marketCapUsd,
+            liquidity: oc.totalReserveUsd,
           };
         }
       }
     } catch {
       // Skip onchain batch on error
+    }
+  }
+
+  // For any alerts watching top-10 holder concentration or DEX liquidity on Solana mints,
+  // enrich via CoinGecko Onchain /tokens/{mint}/info + top_pools
+  const onchainDeepIds = [
+    ...new Set(
+      active
+        .filter((a) => a.alertType === 'liquidity_below' || a.alertType === 'top_holder_above')
+        .map((a) => a.tokenCoinGeckoId)
+    ),
+  ];
+  for (const id of onchainDeepIds) {
+    const mint = id.startsWith('solana:') ? id.slice('solana:'.length) : id;
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) continue;
+    try {
+      const oc = await getOnchainTokenAnalytics(mint);
+      if (oc) {
+        dataMap[id] = {
+          ...(dataMap[id] ?? { price: oc.priceUsd }),
+          price: dataMap[id]?.price || oc.priceUsd,
+          liquidity: oc.totalReserveUsd,
+          top10Pct: oc.top10HoldersPct ?? undefined,
+        };
+      }
+    } catch {
+      // Skip
     }
   }
 
@@ -189,6 +233,18 @@ export async function checkAlerts(): Promise<PriceAlert[]> {
         break;
       case 'mcap_below':
         if (d.mcap != null) { shouldTrigger = d.mcap <= alert.threshold; currentVal = d.mcap; }
+        break;
+      case 'liquidity_below':
+        if (d.liquidity != null && d.liquidity > 0) {
+          shouldTrigger = d.liquidity <= alert.threshold;
+          currentVal = d.liquidity;
+        }
+        break;
+      case 'top_holder_above':
+        if (d.top10Pct != null) {
+          shouldTrigger = d.top10Pct >= alert.threshold;
+          currentVal = d.top10Pct;
+        }
         break;
     }
 
