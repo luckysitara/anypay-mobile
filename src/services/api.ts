@@ -630,22 +630,6 @@ export async function dismissAlertOnBackend(
   }
 }
 
-export async function simulateSwapOnBackend(
-  transactionBase64: string,
-  accountAddresses: string[],
-  overrideUrl?: string
-): Promise<{ err: any; accounts: any[]; unitsConsumed?: number }> {
-  try {
-    const res = await client(overrideUrl).post('/api/simulate-swap', {
-      transactionBase64,
-      accountAddresses,
-    });
-    return res.data;
-  } catch (err: any) {
-    throw new Error(extractApiError(err, 'Swap simulation failed'));
-  }
-}
-
 export async function getMintOwner(
   mint: string,
   overrideUrl?: string

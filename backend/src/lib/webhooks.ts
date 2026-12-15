@@ -118,6 +118,7 @@ export async function sendMerchantWebhook(payment: StoredPayment): Promise<boole
 
   const payload = JSON.stringify({
     event: 'payment.confirmed',
+    destination: url,
     paymentId: payment.id,
     referenceKey: payment.referenceKey,
     merchantAddress: payment.merchantAddress,

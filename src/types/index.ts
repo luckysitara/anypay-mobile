@@ -65,7 +65,6 @@ export interface MerchantSettings {
   merchantName: string;
   merchantWalletAddress: string;
   backendBaseUrl: string;
-  customRpcUrl: string;
   cluster: Cluster;
   defaultWebhookUrl: string;
 }

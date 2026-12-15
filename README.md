@@ -134,6 +134,15 @@ anypay-mobile/
 | `POST` | `/api/confirm` | Verify payment on-chain + trigger webhook |
 | `GET/POST` | `/api/kora/*` | Kora paymaster status, fee estimation, and gasless broadcast |
 
+### Merchant Webhook Verification
+
+When `WEBHOOK_SECRET` is configured, AnyPay signs every `payment.confirmed` webhook body with HMAC-SHA256 in the `X-AnyPay-Signature` header. Merchant receivers **must** verify all four checks before fulfilling an order:
+
+1. **Signature:** Recompute `HMAC_SHA256(WEBHOOK_SECRET, rawBody)` and compare with `X-AnyPay-Signature` using a timing-safe comparison.
+2. **Destination:** Confirm `payload.destination` exactly matches your own webhook URL (prevents replaying a signed event to a different endpoint).
+3. **Freshness:** Confirm `payload.timestamp` is within **5 minutes** of the current time.
+4. **Invoice ownership:** Confirm `payload.paymentId` is an invoice **you** created and that `payload.usdcAmount` / `payload.fiatAmount` matches the expected order amount.
+
 ---
 
 ## Setup & Local Development

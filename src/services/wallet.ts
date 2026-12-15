@@ -300,6 +300,15 @@ async function verifySwapTx(
   let jupiterSwapCount = 0;
   let ataCreateCount = 0;
 
+  const alts = await Promise.all(tx.message.addressTableLookups.map(async (l) => {
+    for (const c of publicConns) {
+      try { const r = await c.getAddressLookupTable(l.accountKey); if (r.value) return r.value; } catch {}
+    }
+    throw new Error('Could not load address lookup table. Refusing to sign.');
+  }));
+  const allKeys = tx.message.getAccountKeys({ addressLookupTableAccounts: alts });
+  const keyAt = (i: number) => allKeys.get(i);
+
   for (const cix of tx.message.compiledInstructions) {
     const progKey = keys[cix.programIdIndex];
     if (!progKey) throw new Error('Transaction references missing program key.');
@@ -320,13 +329,13 @@ async function verifySwapTx(
       if (ataCreateCount > 2) {
         throw new Error('Swap contains too many ATA creations. Refusing to sign.');
       }
-      const ks = cix.accountKeyIndexes.map((i: number) => keys[i]);
+      const ks = cix.accountKeyIndexes.map((i: number) => keyAt(i));
       if (ks.length < 4 || ks.slice(0, 4).some((k: PublicKey | undefined) => !k)) {
-        throw new Error('ATA creation in swap uses lookup-table accounts. Refusing to sign.');
+        throw new Error('ATA creation in swap references missing account keys. Refusing to sign.');
       }
-      const payerOk = ks[0].equals(sender);
-      const ownerOk = ks[2].equals(sender) || ks[2].equals(recipientPk);
-      const mintOk = ks[3].equals(inputMintPk) || ks[3].equals(outputMintPk);
+      const payerOk = ks[0]!.equals(sender);
+      const ownerOk = ks[2]!.equals(sender) || ks[2]!.equals(recipientPk);
+      const mintOk = ks[3]!.equals(inputMintPk) || ks[3]!.equals(outputMintPk);
       if (!payerOk || !ownerOk || !mintOk) {
         throw new Error('ATA creation in swap targets unexpected payer, owner, or mint.');
       }
@@ -336,11 +345,11 @@ async function verifySwapTx(
     if (isInputSol && (progId === '11111111111111111111111111111111' ||
                        progId === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')) {
       const wsolAta = getAssociatedTokenAddressSync(new PublicKey(WSOL_MINT), sender, true);
-      const ks = cix.accountKeyIndexes.map((i: number) => keys[i]);
-      if (ks.some((k: PublicKey | undefined) => !k)) throw new Error('wSOL step uses lookup-table accounts. Refusing to sign.');
+      const ks = cix.accountKeyIndexes.map((i: number) => keyAt(i));
+      if (ks.some((k: PublicKey | undefined) => !k)) throw new Error('wSOL step references missing account keys. Refusing to sign.');
       const data = Buffer.from(cix.data);
       if (progId === '11111111111111111111111111111111') {
-        if (data.length >= 4 && data.readUInt32LE(0) === 2 && ks[0].equals(sender) && ks[1].equals(wsolAta)) continue;
+        if (data.length >= 4 && data.readUInt32LE(0) === 2 && ks[0]!.equals(sender) && ks[1]!.equals(wsolAta)) continue;
       } else {
         if (data[0] === 17 && ks[0]?.equals(wsolAta)) continue; // SyncNative
         if (data[0] === 9 && ks[0]?.equals(wsolAta) && ks[1]?.equals(sender) && ks[2]?.equals(sender)) continue; // CloseAccount back to sender

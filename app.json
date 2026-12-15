@@ -69,7 +69,8 @@
           ]
         }
       ],
-      "./plugins/withAnyPayNfc"
+      "./plugins/withAnyPayNfc",
+      "expo-secure-store"
     ],
     "extra": {
       "eas": {

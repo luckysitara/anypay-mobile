@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as SecureStore from 'expo-secure-store';
 import {
   FiatCurrency,
   FIAT_CURRENCIES,
@@ -101,11 +102,12 @@ const defaultWallet: WalletSession = {
   skrDomain: null,
 };
 
+const MWA_AUTH_TOKEN_KEY = 'anypay.mwaAuthToken';
+
 const defaultSettings: MerchantSettings = {
   merchantName: '',
   merchantWalletAddress: '',
   backendBaseUrl: '',
-  customRpcUrl: '',
   cluster: 'mainnet-beta',
   defaultWebhookUrl: '',
 };
@@ -171,6 +173,7 @@ export const useAppStore = create<AppState>()(
       disconnectWallet: async () => {
         const token = get().walletSession.authToken;
         set({ walletSession: defaultWallet, customerTokens: [], onChainSignatures: [], portfolioPnl: null, alerts: [] });
+        SecureStore.deleteItemAsync(MWA_AUTH_TOKEN_KEY).catch(() => {});
         syncPortfolioWidget(get());
         syncWatchlistWidget(get());
         await deauthorizeWallet(token);
@@ -362,6 +365,11 @@ export const useAppStore = create<AppState>()(
           );
 
           if (result.success) {
+            if (result.authToken) {
+              SecureStore.setItemAsync(MWA_AUTH_TOKEN_KEY, result.authToken).catch(() => {});
+            } else {
+              SecureStore.deleteItemAsync(MWA_AUTH_TOKEN_KEY).catch(() => {});
+            }
             set({
               walletSession: {
                 connected: true,
@@ -412,7 +420,7 @@ export const useAppStore = create<AppState>()(
         settings: state.settings,
         payments: state.payments,
         selectedCurrency: state.selectedCurrency,
-        walletSession: state.walletSession,
+        walletSession: { ...state.walletSession, authToken: '' },
         hasOnboarded: state.hasOnboarded,
         hideBalances: state.hideBalances,
         rates: state.rates,
@@ -420,9 +428,36 @@ export const useAppStore = create<AppState>()(
         alerts: state.alerts,
         expoPushToken: state.expoPushToken,
       }),
+      onRehydrateStorage: () => (state) => {
+        if (!state) return;
+        const legacyToken = state.walletSession?.authToken;
+        SecureStore.getItemAsync(MWA_AUTH_TOKEN_KEY)
+          .then((stored) => {
+            if (stored) {
+              useAppStore.setState((s) => ({
+                walletSession: { ...s.walletSession, authToken: stored },
+              }));
+            } else if (legacyToken) {
+              SecureStore.setItemAsync(MWA_AUTH_TOKEN_KEY, legacyToken).catch(() => {});
+            }
+          })
+          .catch(() => {});
+      },
     }
   )
 );
+
+SecureStore.getItemAsync(MWA_AUTH_TOKEN_KEY)
+  .then((stored) => {
+    if (stored) {
+      useAppStore.setState((s) => ({
+        walletSession: s.walletSession.authToken
+          ? s.walletSession
+          : { ...s.walletSession, authToken: stored },
+      }));
+    }
+  })
+  .catch(() => {});
 
 setTimeout(() => {
   useAppStore.getState().refreshRates();

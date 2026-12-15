@@ -36,19 +36,16 @@ export function SettingsScreen({ onClose }: Props) {
   const resetOnboarding = useAppStore((s) => s.resetOnboarding);
   const [merchantNameDraft, setMerchantNameDraft] = useState(settings.merchantName);
   const [merchantWalletDraft, setMerchantWalletDraft] = useState(settings.merchantWalletAddress);
-  const [customRpcDraft, setCustomRpcDraft] = useState(settings.customRpcUrl);
   const [webhookDraft, setWebhookDraft] = useState(settings.defaultWebhookUrl);
   const [copiedAddr, setCopiedAddr] = useState(false);
 
   useEffect(() => {
     setMerchantNameDraft(settings.merchantName);
     setMerchantWalletDraft(settings.merchantWalletAddress);
-    setCustomRpcDraft(settings.customRpcUrl);
     setWebhookDraft(settings.defaultWebhookUrl);
   }, [
     settings.merchantName,
     settings.merchantWalletAddress,
-    settings.customRpcUrl,
     settings.defaultWebhookUrl,
   ]);
 
@@ -262,26 +259,6 @@ export function SettingsScreen({ onClose }: Props) {
                 </Pressable>
               );
             })}
-          </View>
-
-          <View style={styles.inputGroup}>
-            <Text style={styles.label}>Custom RPC URL (optional)</Text>
-            <TextInput
-              style={[styles.input, styles.monoInput]}
-              value={customRpcDraft}
-              onChangeText={(v) => {
-                setCustomRpcDraft(v);
-                updateSettings((s) => ({ ...s, customRpcUrl: v.trim() }));
-              }}
-              placeholder="https://mainnet.helius-rpc.com/?api-key=..."
-              placeholderTextColor={Colors.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-            />
-            <Text style={styles.helperText}>
-              Leave blank to use default public Solana RPC endpoints.
-            </Text>
           </View>
         </View>
 

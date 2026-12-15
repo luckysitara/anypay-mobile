@@ -108,7 +108,11 @@ function verifyWalletSignature(wallet: string, message: string, signatureBase64:
 }
 
 // 1. Health check (RPC slot + latency + API config flags — never exposes secrets!)
-app.get('/api/health', async (_req, res) => {
+app.get('/api/health', async (req, res) => {
+  if (!checkRateLimit(`health:${clientIp(req)}`, 20, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   const t0 = Date.now();
   try {
     const conn = getConnection('mainnet-beta');
@@ -150,6 +154,10 @@ app.get('/api/rates', async (req, res) => {
 
 // 3. Wallet balances (Helius RPC + live CoinGecko Pro USD enrichment)
 app.get('/api/wallet/balances', async (req, res) => {
+  if (!checkRateLimit(`balances:${clientIp(req)}`, 30, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   const address = String(req.query.address || '').trim();
   const cluster = parseCluster(String(req.query.cluster || 'mainnet-beta'));
 
@@ -701,6 +709,10 @@ app.post('/api/kora/send', async (req, res) => {
 
 // 14. Portfolio PnL — wallet holdings with 24h unrealized PnL breakdown
 app.get('/api/wallet/pnl', async (req, res) => {
+  if (!checkRateLimit(`pnl:${clientIp(req)}`, 20, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   const address = String(req.query.address || '').trim();
   const cluster = parseCluster(String(req.query.cluster || 'mainnet-beta'));
 
@@ -723,6 +735,10 @@ app.get('/api/wallet/pnl', async (req, res) => {
 
 // 15. OHLCV chart data for a token (CoinGecko coin ID OR Solana Onchain DEX pool)
 app.get('/api/tokens/ohlcv', async (req, res) => {
+  if (!checkRateLimit(`ohlcv:${clientIp(req)}`, 30, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   const coinGeckoId = String(req.query.id || '').trim();
   const poolAddress = String(req.query.pool || '').trim();
   const days = Number(req.query.days || 7);
@@ -755,14 +771,14 @@ app.get('/api/tokens/ohlcv', async (req, res) => {
 
 // 16. Search tokens on CoinGecko (51M+ tokens)
 app.get('/api/tokens/search', async (req, res) => {
+  if (!checkRateLimit(`search:${clientIp(req)}`, 30, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   const query = String(req.query.q || '').trim();
 
   if (!query || query.length < 1) {
     res.status(400).json({ error: 'Search query (q) is required' });
-    return;
-  }
-  if (!checkRateLimit(`search:${clientIp(req)}`, 20, 60_000)) {
-    res.status(429).json({ error: 'Rate limit exceeded' });
     return;
   }
 
@@ -1065,6 +1081,10 @@ app.get('/api/tokens/trending', async (req, res) => {
 
 // 18. Detailed token analytics — 100% CoinGecko Market + CoinGecko Onchain (Solana DEX/Security/Holders/Trades)
 app.get('/api/tokens/analytics', async (req, res) => {
+  if (!checkRateLimit(`analytics:${clientIp(req)}`, 20, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   const mint = String(req.query.mint || '').trim();
   if (!mint) {
     res.status(400).json({ error: 'mint query parameter is required' });
@@ -1128,63 +1148,6 @@ app.get('/api/tokens/analytics', async (req, res) => {
     res.json(analytics);
   } catch (err: any) {
     res.status(502).json({ error: err?.message || 'Failed to fetch token analytics' });
-  }
-});
-
-// Swap simulation proxy — uses the backend's RPC (Helius) to avoid public rate limits
-app.post('/api/simulate-swap', async (req, res) => {
-  const ip = clientIp(req);
-  if (!checkRateLimit(`simulate:${ip}`, 20, 60_000)) {
-    res.status(429).json({ error: 'Rate limit exceeded' });
-    return;
-  }
-
-  try {
-    const { transactionBase64, accountAddresses } = req.body ?? {};
-    if (!transactionBase64 || !Array.isArray(accountAddresses) || accountAddresses.length === 0) {
-      res.status(400).json({ error: 'transactionBase64 and accountAddresses[] required' });
-      return;
-    }
-    if (accountAddresses.length > 5) {
-      res.status(400).json({ error: 'At most 5 account addresses' });
-      return;
-    }
-
-    const { getRpcUrl } = await import('./lib/solana.js');
-    const rpcUrl = getRpcUrl('mainnet-beta');
-
-    const rpcRes = await fetch(rpcUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'simulateTransaction',
-        params: [
-          transactionBase64,
-          {
-            encoding: 'base64',
-            sigVerify: false,
-            accounts: { addresses: accountAddresses, encoding: 'jsonParsed' },
-          },
-        ],
-      }),
-    });
-    const rpcData = await rpcRes.json() as any;
-
-    if (rpcData.error) {
-      res.status(502).json({ error: rpcData.error.message || 'RPC simulation error' });
-      return;
-    }
-
-    const val = rpcData.result?.value;
-    res.json({
-      err: val?.err ?? null,
-      accounts: val?.accounts ?? [],
-      unitsConsumed: val?.unitsConsumed,
-    });
-  } catch (err: any) {
-    res.status(502).json({ error: err?.message || 'Simulation failed' });
   }
 });
 
