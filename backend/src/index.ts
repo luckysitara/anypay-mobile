@@ -993,6 +993,84 @@ app.get('/api/tokens/analytics', async (req, res) => {
   }
 });
 
+// Swap simulation proxy — uses the backend's RPC (Helius) to avoid public rate limits
+app.post('/api/simulate-swap', async (req, res) => {
+  const ip = clientIp(req);
+  if (!checkRateLimit(`simulate:${ip}`, 20, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
+
+  try {
+    const { transactionBase64, accountAddresses } = req.body ?? {};
+    if (!transactionBase64 || !Array.isArray(accountAddresses) || accountAddresses.length === 0) {
+      res.status(400).json({ error: 'transactionBase64 and accountAddresses[] required' });
+      return;
+    }
+    if (accountAddresses.length > 5) {
+      res.status(400).json({ error: 'At most 5 account addresses' });
+      return;
+    }
+
+    const { getRpcUrl } = await import('./lib/solana.js');
+    const rpcUrl = getRpcUrl('mainnet-beta');
+
+    const rpcRes = await fetch(rpcUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'simulateTransaction',
+        params: [
+          transactionBase64,
+          {
+            encoding: 'base64',
+            sigVerify: false,
+            accounts: { addresses: accountAddresses, encoding: 'jsonParsed' },
+          },
+        ],
+      }),
+    });
+    const rpcData = await rpcRes.json() as any;
+
+    if (rpcData.error) {
+      res.status(502).json({ error: rpcData.error.message || 'RPC simulation error' });
+      return;
+    }
+
+    const val = rpcData.result?.value;
+    res.json({
+      err: val?.err ?? null,
+      accounts: val?.accounts ?? [],
+      unitsConsumed: val?.unitsConsumed,
+    });
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || 'Simulation failed' });
+  }
+});
+
+// Mint info endpoint — returns which program owns a mint (Token vs Token-2022)
+app.get('/api/mint-info', async (req, res) => {
+  const mint = String(req.query.mint || '').trim();
+  if (!mint) {
+    res.status(400).json({ error: 'mint query parameter required' });
+    return;
+  }
+  try {
+    const { getConnection } = await import('./lib/solana.js');
+    const conn = getConnection('mainnet-beta');
+    const info = await conn.getAccountInfo(new PublicKey(mint), 'confirmed');
+    if (!info) {
+      res.status(404).json({ error: 'Mint not found' });
+      return;
+    }
+    res.json({ owner: info.owner.toBase58() });
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || 'Failed to fetch mint info' });
+  }
+});
+
 // --- Web Checkout Page (shareable merchant payment link) ---
 app.get('/pay/:id', async (req, res) => {
   const payment = getStoredPayment(req.params.id);

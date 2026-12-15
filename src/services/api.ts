@@ -627,3 +627,31 @@ export async function dismissAlertOnBackend(
     throw new Error(extractApiError(err, 'Failed to dismiss alert'));
   }
 }
+
+export async function simulateSwapOnBackend(
+  transactionBase64: string,
+  accountAddresses: string[],
+  overrideUrl?: string
+): Promise<{ err: any; accounts: any[]; unitsConsumed?: number }> {
+  try {
+    const res = await client(overrideUrl).post('/api/simulate-swap', {
+      transactionBase64,
+      accountAddresses,
+    });
+    return res.data;
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Swap simulation failed'));
+  }
+}
+
+export async function getMintOwner(
+  mint: string,
+  overrideUrl?: string
+): Promise<string> {
+  try {
+    const res = await client(overrideUrl).get('/api/mint-info', { params: { mint } });
+    return res.data.owner;
+  } catch {
+    return 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+  }
+}

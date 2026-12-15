@@ -210,6 +210,7 @@ async function verifySwapTx(
   outputMint: string,
   maxInAmount: bigint,
   minOutAmount: bigint,
+  backendBaseUrl?: string,
 ): Promise<void> {
   const keys = tx.message.staticAccountKeys;
   if (keys.length === 0) throw new Error('Swap transaction has no account keys.');
@@ -246,45 +247,54 @@ async function verifySwapTx(
     throw new Error(`Swap contains unexpected program ${progId}. Refusing to sign.`);
   }
 
-  const conn = new Connection('https://api.mainnet-beta.solana.com', 'confirmed');
   const inputMintPk = new PublicKey(inputMint);
   const outputMintPk = new PublicKey(outputMint);
   const recipientPk = new PublicKey(recipientBase58);
 
-  const senderInputAta = getAssociatedTokenAddressSync(inputMintPk, sender, true);
-  const recipientOutputAta = getAssociatedTokenAddressSync(outputMintPk, recipientPk, true);
+  // Resolve token program for each mint (handles Token-2022)
+  const [inputProg, outputProg] = await Promise.all([
+    isInputSol ? Promise.resolve('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA') : getMintOwner(inputMint, backendBaseUrl),
+    getMintOwner(outputMint, backendBaseUrl),
+  ]);
+
+  const inputProgId = new PublicKey(inputProg);
+  const outputProgId = new PublicKey(outputProg);
+
+  const senderInputAta = getAssociatedTokenAddressSync(inputMintPk, sender, true, inputProgId);
+  const recipientOutputAta = getAssociatedTokenAddressSync(outputMintPk, recipientPk, true, outputProgId);
 
   const watchAddrs = [senderInputAta.toBase58(), recipientOutputAta.toBase58()];
   if (isInputSol) watchAddrs.push(sender.toBase58());
 
+  const txBase64 = Buffer.from(tx.serialize()).toString('base64');
+
   let simResult;
   try {
-    simResult = await conn.simulateTransaction(tx, {
-      sigVerify: false,
-      accounts: { addresses: watchAddrs, encoding: 'jsonParsed' },
-    });
+    simResult = await simulateSwapOnBackend(txBase64, watchAddrs, backendBaseUrl);
   } catch (e: any) {
-    if (e?.message?.includes('429') || e?.message?.includes('Too Many Requests')) {
-      throw new Error('Solana RPC is busy. Please try again in a moment.');
+    if (e?.message?.includes('429') || e?.message?.includes('Rate limit')) {
+      throw new Error('Server is busy. Please try again in a moment.');
     }
     throw e;
   }
 
-  if (simResult.value.err) {
-    throw new Error(`Swap simulation failed: ${JSON.stringify(simResult.value.err)}`);
+  if (simResult.err) {
+    throw new Error(`Swap simulation failed: ${JSON.stringify(simResult.err)}`);
   }
 
-  const simAccounts = simResult.value.accounts;
+  const simAccounts = simResult.accounts;
   if (!simAccounts || simAccounts.length < 2) {
     throw new Error('Swap simulation returned no account data.');
   }
+
+  const conn = new Connection('https://api.mainnet-beta.solana.com', 'confirmed');
 
   if (isInputSol) {
     const solAcct = simAccounts[2];
     if (!solAcct) throw new Error('Simulation did not return sender SOL account.');
 
     const solPostBal = BigInt(solAcct.lamports);
-    const solPreBal = BigInt((await conn.getBalance(sender, 'confirmed')));
+    const solPreBal = BigInt(await conn.getBalance(sender, 'confirmed'));
     const solSpent = solPreBal - solPostBal;
     if (solSpent > maxInAmount + MAX_SOL_OVERHEAD) {
       throw new Error(
@@ -336,6 +346,8 @@ import {
   submitSignedTxOnBackend,
   estimateKoraFee,
   submitToKora,
+  simulateSwapOnBackend,
+  getMintOwner,
 } from './api';
 
 const APP_IDENTITY = {
@@ -828,6 +840,7 @@ export async function signAndSendSwapPayment(
         outputMint,
         maxIn,
         minOut,
+        backendBaseUrl,
       );
       const signedTransactions = await wallet.signTransactions({
         transactions: [versionedTx],
