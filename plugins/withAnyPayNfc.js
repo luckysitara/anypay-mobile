@@ -4,6 +4,8 @@ const {
   withAndroidManifest,
   withMainApplication,
   withProjectBuildGradle,
+  withAppBuildGradle,
+  withGradleProperties,
   withDangerousMod,
 } = require('@expo/config-plugins');
 
@@ -562,6 +564,35 @@ function withAnyPayNfc(config) {
       contents = contents.replace(
         'allprojects {\n    repositories {',
         'allprojects {\n    configurations.all {\n        resolutionStrategy.force "org.jetbrains.kotlin:kotlin-stdlib:${rootProject.ext.kotlinVersion}"\n        resolutionStrategy.force "org.jetbrains.kotlin:kotlin-stdlib-jdk7:${rootProject.ext.kotlinVersion}"\n        resolutionStrategy.force "org.jetbrains.kotlin:kotlin-stdlib-jdk8:${rootProject.ext.kotlinVersion}"\n    }\n    repositories {'
+      );
+    }
+    cfg.modResults.contents = contents;
+    return cfg;
+  });
+
+  // 5. Compress native .so libs & target 64-bit ABIs (Seeker/phones + x86_64 emulators)
+  config = withGradleProperties(config, (cfg) => {
+    const setProp = (key, value) => {
+      const existing = cfg.modResults.find((item) => item.type === 'property' && item.key === key);
+      if (existing) {
+        existing.value = value;
+      } else {
+        cfg.modResults.push({ type: 'property', key, value });
+      }
+    };
+    setProp('org.gradle.jvmargs', '-Xmx4096m -XX:MaxMetaspaceSize=1024m');
+    setProp('expo.useLegacyPackaging', 'true');
+    setProp('reactNativeArchitectures', 'arm64-v8a,x86_64');
+    return cfg;
+  });
+
+  // Also filter transitive AAR native libs (e.g. ML Kit barcode scanner) to 64-bit ABIs
+  config = withAppBuildGradle(config, (cfg) => {
+    let contents = cfg.modResults.contents;
+    if (!contents.includes("abiFilters 'arm64-v8a', 'x86_64'")) {
+      contents = contents.replace(
+        'defaultConfig {\n',
+        "defaultConfig {\n        ndk {\n            abiFilters 'arm64-v8a', 'x86_64'\n        }\n"
       );
     }
     cfg.modResults.contents = contents;
