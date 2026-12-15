@@ -596,10 +596,13 @@ export async function fetchAlerts(
 
 export async function deleteAlertOnBackend(
   alertId: string,
+  walletAddress: string,
   overrideUrl?: string
 ): Promise<void> {
   try {
-    await client(overrideUrl).delete(`/api/alerts/${alertId}`);
+    await client(overrideUrl).delete(`/api/alerts/${alertId}`, {
+      params: { wallet: walletAddress },
+    });
   } catch (err: any) {
     throw new Error(extractApiError(err, 'Failed to delete alert'));
   }
@@ -607,10 +610,13 @@ export async function deleteAlertOnBackend(
 
 export async function dismissAlertOnBackend(
   alertId: string,
+  walletAddress: string,
   overrideUrl?: string
 ): Promise<PriceAlert> {
   try {
-    const res = await client(overrideUrl).post(`/api/alerts/${alertId}/dismiss`);
+    const res = await client(overrideUrl).post(`/api/alerts/${alertId}/dismiss`, {
+      wallet: walletAddress,
+    });
     return res.data.alert;
   } catch (err: any) {
     throw new Error(extractApiError(err, 'Failed to dismiss alert'));

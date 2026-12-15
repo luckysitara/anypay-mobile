@@ -195,7 +195,7 @@ export function AlertsScreen() {
         text: 'Delete',
         style: 'destructive',
         onPress: async () => {
-          await deleteAlertOnBackend(alertId, settings.backendBaseUrl);
+          await deleteAlertOnBackend(alertId, walletSession.publicKeyBase58!, settings.backendBaseUrl);
           setAlerts((prev) => prev.filter((a) => a.id !== alertId));
         },
       },
@@ -204,7 +204,7 @@ export function AlertsScreen() {
 
   const handleDismissAlert = async (alert: PriceAlert) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    await dismissAlertOnBackend(alert.id, settings.backendBaseUrl);
+    await dismissAlertOnBackend(alert.id, walletSession.publicKeyBase58!, settings.backendBaseUrl);
     setAlerts((prev) =>
       prev.map((a) => (a.id === alert.id ? { ...a, status: 'dismissed' } : a))
     );

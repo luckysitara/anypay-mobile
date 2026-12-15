@@ -94,15 +94,23 @@ export function getAlertsByWallet(walletAddress: string): PriceAlert[] {
   return (getByWalletStmt.all(walletAddress) as any[]).map(rowToAlert);
 }
 
-export function deleteAlert(id: string): boolean {
+export function getAlertById(id: string): PriceAlert | null {
+  const row = getByIdStmt.get(id) as any;
+  return row ? rowToAlert(row) : null;
+}
+
+export function deleteAlert(id: string, walletAddress: string): boolean {
+  const alert = getAlertById(id);
+  if (!alert || alert.walletAddress !== walletAddress) return false;
   const result = deleteStmt.run(id);
   return result.changes > 0;
 }
 
-export function dismissAlert(id: string): PriceAlert | null {
+export function dismissAlert(id: string, walletAddress: string): PriceAlert | null {
+  const alert = getAlertById(id);
+  if (!alert || alert.walletAddress !== walletAddress) return null;
   dismissStmt.run(id);
-  const row = getByIdStmt.get(id) as any;
-  return row ? rowToAlert(row) : null;
+  return { ...alert, status: 'dismissed' };
 }
 
 export function getTriggeredAlerts(): PriceAlert[] {

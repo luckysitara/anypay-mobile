@@ -724,18 +724,28 @@ app.get('/api/alerts', (req, res) => {
 });
 
 app.delete('/api/alerts/:id', (req, res) => {
-  const deleted = deleteAlert(req.params.id);
+  const wallet = String(req.query.wallet || req.body?.wallet || '').trim();
+  if (!wallet) {
+    res.status(400).json({ error: 'wallet parameter required' });
+    return;
+  }
+  const deleted = deleteAlert(req.params.id, wallet);
   if (!deleted) {
-    res.status(404).json({ error: 'Alert not found' });
+    res.status(404).json({ error: 'Alert not found or not owned by this wallet' });
     return;
   }
   res.json({ deleted: true });
 });
 
 app.post('/api/alerts/:id/dismiss', (req, res) => {
-  const alert = dismissAlert(req.params.id);
+  const wallet = String(req.query.wallet || req.body?.wallet || '').trim();
+  if (!wallet) {
+    res.status(400).json({ error: 'wallet parameter required' });
+    return;
+  }
+  const alert = dismissAlert(req.params.id, wallet);
   if (!alert) {
-    res.status(404).json({ error: 'Alert not found' });
+    res.status(404).json({ error: 'Alert not found or not owned by this wallet' });
     return;
   }
   res.json({ alert });

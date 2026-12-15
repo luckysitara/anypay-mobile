@@ -6,6 +6,29 @@ import {
   VersionedTransaction,
 } from '@solana/web3.js';
 import type { Cluster } from '../types';
+
+function verifyTransactionFeePayer(
+  tx: Transaction | VersionedTransaction,
+  expectedPubkey: PublicKey
+): void {
+  if (tx instanceof VersionedTransaction) {
+    const msg = tx.message;
+    const keys = msg.staticAccountKeys;
+    if (keys.length === 0) throw new Error('Transaction has no account keys.');
+    const feePayer = keys[0];
+    if (!feePayer.equals(expectedPubkey)) {
+      throw new Error(
+        `Transaction fee payer (${feePayer.toBase58()}) does not match connected wallet (${expectedPubkey.toBase58()}). Refusing to sign.`
+      );
+    }
+  } else {
+    if (tx.feePayer && !tx.feePayer.equals(expectedPubkey)) {
+      throw new Error(
+        `Transaction fee payer (${tx.feePayer.toBase58()}) does not match connected wallet (${expectedPubkey.toBase58()}). Refusing to sign.`
+      );
+    }
+  }
+}
 import {
   JupiterQuoteResponse,
   buildSwapTxOnBackend,
@@ -253,6 +276,7 @@ export async function signAndSendTransfer(params: TransferParams): Promise<Trans
       );
 
       const unsignedTx = Transaction.from(Buffer.from(built.transactionBase64, 'base64'));
+      verifyTransactionFeePayer(unsignedTx, senderPubkey);
       const signedTransactions = await wallet.signTransactions({
         transactions: [unsignedTx],
       });
@@ -486,6 +510,7 @@ export async function signAndSendSwapPayment(
       const versionedTx = VersionedTransaction.deserialize(
         Buffer.from(built.transactionBase64, 'base64')
       );
+      verifyTransactionFeePayer(versionedTx, senderPubkey);
       const signedTransactions = await wallet.signTransactions({
         transactions: [versionedTx],
       });
