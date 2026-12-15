@@ -228,11 +228,20 @@ async function verifySwapTx(
 
     if (SWAP_IX_PROGRAMS.has(progId)) continue;
 
-    // Allow SOL wrapping: System transfer to sender's own wSOL account
-    if (isInputSol && progId === '11111111111111111111111111111111') continue;
-    // Allow Token SyncNative and CloseAccount for wSOL handling
-    if (isInputSol && (progId === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' ||
-                       progId === 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb')) continue;
+    if (isInputSol && (progId === '11111111111111111111111111111111' ||
+                       progId === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')) {
+      const wsolAta = getAssociatedTokenAddressSync(new PublicKey(WSOL_MINT), sender, true);
+      const ks = cix.accountKeyIndexes.map((i: number) => keys[i]);
+      if (ks.some((k: PublicKey | undefined) => !k)) throw new Error('wSOL step uses lookup-table accounts. Refusing to sign.');
+      const data = Buffer.from(cix.data);
+      if (progId === '11111111111111111111111111111111') {
+        if (data.length >= 4 && data.readUInt32LE(0) === 2 && ks[0].equals(sender) && ks[1].equals(wsolAta)) continue;
+      } else {
+        if (data[0] === 17 && ks[0]?.equals(wsolAta)) continue; // SyncNative
+        if (data[0] === 9 && ks[0]?.equals(wsolAta) && ks[1]?.equals(sender) && ks[2]?.equals(sender)) continue; // CloseAccount back to sender
+      }
+      throw new Error('Unexpected System/Token instruction in SOL swap. Refusing to sign.');
+    }
 
     throw new Error(`Swap contains unexpected program ${progId}. Refusing to sign.`);
   }
