@@ -80,7 +80,8 @@ AnyPay is a **100% native React Native / Expo Android app** (not a wrapped web a
 | **Seeker `.skr` Identity** | `@onsol/tldparser` resolves the connected wallet's `.skr` domain on Mainnet and surfaces it in the TopBar greeting (`Hi, <name>.skr`), balance card, and Settings. |
 | **NFC Tap-to-Pay (Phone-to-Phone HCE)** | Custom Expo config plugin (`plugins/withAnyPayNfc.js`) adds Android `HostApduService` (NFC Forum Type 4 NDEF emulation on seller's phone) + `NfcAdapter.enableReaderMode` (`IsoDep` + `Ndef` reader on buyer's phone) + `solana:` `NDEF_DISCOVERED` intent filter. |
 | **Solana Pay QR & Reference Polling** | Charge POS generates standard `solana:` URIs with SPL USDC transfer instructions and unique reference keys, polling on-chain confirmation in real time. |
-| **Swap-to-Pay & 1-Tap Token Buy** | Customers can pay a merchant's USDC invoice with any SPL token, or buy an inspected long-tail token directly from *Scan Before You Buy* via atomic Jupiter Swap v1 routing + MWA signing. |
+| **Swap-to-Pay & Atomic Multi-Asset Split-Pay (Jito Bundles)** | Customers can pay a merchant's USDC invoice with any SPL token, buy an inspected token in 1 tap, or automatically split a payment across up to 4 holdings (e.g. USDC + SKR + SOL → Seller USDC) in **1 single MWA approval** executed atomically in the exact same block via **Jito Bundles**. |
+| **Solana Pay Transaction Requests** | Smart QR (`solana:https://anypay.kikhaus.com/api/solana-pay/:id`) lets even non-AnyPay wallets (Phantom, Jupiter Mobile, Solflare) scan and pay invoices with dynamic server-built swap transactions. |
 | **Kora Gasless Transfers** | Optional gasless SPL transfers where Kora paymaster co-signs fees so users pay gas in USDC without holding SOL. |
 | **Native Android Widget** | `react-native-android-widget` updates portfolio value, 24h PnL, and top holdings directly on the Android home screen. |
 | **Camera, Push Notifications & Haptics** | `expo-camera`, `expo-notifications`, and `expo-haptics` deliver native mobile workflows. |
@@ -131,7 +132,9 @@ anypay-mobile/
 | `POST` | `/api/tx/build-transfer` | Build unsigned SOL/SPL transfer transaction |
 | `POST` | `/api/tx/build-swap` | Build unsigned atomic swap transaction (supports self-swap & merchant pay) |
 | `POST` | `/api/tx/submit` | Broadcast & confirm MWA-signed transaction |
-| `POST` | `/api/confirm` | Verify payment on-chain + trigger webhook |
+| `POST` | `/api/tx/submit-bundle` | Submit 2–5 signed Split-Pay legs atomically via Jito Block Engine (all-or-nothing in 1 block) |
+| `GET/POST` | `/api/solana-pay/:id` | Solana Pay Transaction Request endpoint for universal wallet QR scanning |
+| `POST` | `/api/confirm` | Verify single or multi-leg atomic bundle payment on-chain + trigger HMAC-signed webhook |
 | `GET/POST` | `/api/kora/*` | Kora paymaster status, fee estimation, and gasless broadcast |
 
 ### Merchant Webhook Verification
@@ -206,9 +209,29 @@ This entire native Android application, headless TypeScript backend, CoinGecko L
 
 ---
 
-## Roadmap / Future TODO
+## Roadmap
 
-- **Solana dApp Store Listing:** Submit signed production keystore build to the Solana Seeker dApp Store.
+### Phase 1 — Solana dApp Store & Seeker Launch (Next)
+- **Solana dApp Store Listing:** Submit the production keystore-signed APK to the **Solana Seeker dApp Store** with full Seed Vault & SKR Genesis integration.
+- **Tokenized RWAs & Stocks (CoinGecko RWA API):** Surface tokenized stocks, ETFs, and treasuries on Solana alongside crypto holdings with live reference-asset pricing and pool liquidity.
+- **Multi-Cashier POS Roles:** Allow physical stores to pair cashier devices that can create charges and verify receipts without holding treasury withdrawal keys.
+
+### Phase 2 — Merchant Developer Platform & Web Checkout SDK
+- **Hosted Web Checkout & Payment Links:** Shareable browser checkout URLs (`https://anypay.app/pay/:id`) with live QR + wallet connect so customers without a mobile wallet installed can still pay online.
+- **Drop-In Web SDK & "Pay with AnyPay" Button:** Lightweight React / Vanilla JS SDK allowing any merchant website or SaaS platform to accept **any Solana token** (including Atomic Split-Pay) and receive instant USDC settlement.
+- **Merchant Developer Dashboard:** Self-serve API keys, devnet sandbox, real-time webhook delivery logs with automatic retries, and HMAC signature testing tools.
+- **E-Commerce Plugins:** One-click plugins for **Shopify**, **WooCommerce**, and **Telegram / Discord** commerce bots.
+
+### Phase 3 — Universal Crypto ↔ Local Fiat Rails (Pay With Anything, Settle in Anything)
+- **Any-Asset / Local-Fiat Checkout:** Let buyers pay with **any Solana token OR local fiat** (cards, Apple Pay, Google Pay, local instant bank transfers) while sellers automatically settle into **their asset of choice** — USDC, USDT, SOL, or direct local currency bank payout (**USD, NGN, EUR, GBP, PHP, KES, BRL**).
+- **Licensed On/Off-Ramp Liquidity Partners:** Integrate regulated regional fiat ramp providers (e.g., SEPA, Faster Payments, ACH, NGN instant rails) backed by live CoinGecko FX rates and locked checkout quotes so merchants face zero FX volatility.
+- **Instant Auto-Sweep:** Optional rules for merchants to split incoming sales automatically (e.g., 80% local fiat bank payout + 20% USDC/SOL treasury).
+
+### Phase 4 — Compliance, Security & Enterprise Readiness
+- **Tiered KYB / KYC Onboarding:** Regulated merchant verification to unlock higher fiat settlement limits and direct local bank payouts across supported jurisdictions.
+- **Automated KYT & Sanctions Screening:** Real-time wallet risk scoring and sanctions/OFAC screening prior to fiat off-ramp settlement, paired with CoinGecko Onchain token safety checks.
+- **Audit-Ready Tax & Bookkeeping Exports:** One-click CSV/PDF accounting statements stamped with **CoinGecko verified historical fiat prices** at the exact block timestamp of every sale for clean merchant tax reporting.
+- **External Smart-Contract & Mobile Security Audit:** Independent third-party penetration test and continuous dependency/signing verification ahead of institutional rollout.
 
 ---
 
