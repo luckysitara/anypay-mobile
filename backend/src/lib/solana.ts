@@ -11,7 +11,7 @@ import {
 } from '@solana/web3.js';
 import {
   createAssociatedTokenAccountInstruction,
-  createTransferInstruction,
+  createTransferCheckedInstruction,
   getAssociatedTokenAddress,
 } from '@solana/spl-token';
 import {
@@ -675,7 +675,7 @@ export async function buildTransferTx(params: {
       );
     }
 
-    transferIx = createTransferInstruction(senderAta, recipientAta, senderPubkey, baseUnits);
+    transferIx = createTransferCheckedInstruction(senderAta, mintPubkey, recipientAta, senderPubkey, baseUnits, resolvedDecimals);
   } else {
     transferIx = SystemProgram.transfer({
       fromPubkey: senderPubkey,

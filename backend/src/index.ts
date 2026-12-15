@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { createPublicKey, verify as cryptoVerify } from 'crypto';
+import { PublicKey } from '@solana/web3.js';
 import express from 'express';
 import cors from 'cors';
 import {
@@ -78,10 +79,7 @@ function clientIp(req: express.Request): string {
 
 function verifyWalletSignature(wallet: string, message: string, signatureBase64: string): boolean {
   try {
-    const walletBytes = Buffer.from(
-      // base58 decode the wallet address
-      require('bs58').default?.decode?.(wallet) ?? require('bs58').decode(wallet)
-    );
+    const walletBytes = Buffer.from(new PublicKey(wallet).toBytes());
     const key = createPublicKey({
       key: Buffer.concat([
         Buffer.from('302a300506032b6570032100', 'hex'), // Ed25519 DER prefix

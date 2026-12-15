@@ -61,13 +61,14 @@ function verifyTransferTx(
     }
 
     if (mint && (p === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' || p === 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb')) {
-      const decoded = decodeInstruction(ix);
+      const decoded = decodeInstruction(ix, ix.programId);
       if (decoded.data.instruction !== TokenInstruction.TransferChecked) {
         throw new Error(`Unexpected token instruction type ${decoded.data.instruction}.`);
       }
       const mintPk = new PublicKey(mint);
-      const expectedSrc = getAssociatedTokenAddressSync(mintPk, sender, true);
-      const expectedDst = getAssociatedTokenAddressSync(mintPk, recipientPk, true);
+      const tokenProg = ix.programId;
+      const expectedSrc = getAssociatedTokenAddressSync(mintPk, sender, true, tokenProg);
+      const expectedDst = getAssociatedTokenAddressSync(mintPk, recipientPk, true, tokenProg);
       const srcOk = decoded.keys.source.pubkey.equals(expectedSrc);
       const dstOk = decoded.keys.destination.pubkey.equals(expectedDst);
       const mintOk = decoded.keys.mint.pubkey.equals(mintPk);
@@ -96,6 +97,8 @@ function verifyTransferTx(
   }
 }
 
+const MAX_KORA_FEE_USDC = 50_000n; // 0.05 USDC (6 decimals)
+
 function verifyKoraTransferTx(
   tx: Transaction,
   sender: PublicKey,
@@ -113,6 +116,7 @@ function verifyKoraTransferTx(
 
   const recipientPk = new PublicKey(recipient);
   const expectedRaw = BigInt(Math.round(uiAmount * 10 ** decimals));
+  const feeCap = maxFeeBaseUnits < MAX_KORA_FEE_USDC ? maxFeeBaseUnits : MAX_KORA_FEE_USDC;
   let mainTransfers = 0;
   let feeTransfers = 0;
 
@@ -123,25 +127,51 @@ function verifyKoraTransferTx(
     if (p === 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL') continue;
 
     if (p === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' || p === 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb') {
-      const decoded = decodeInstruction(ix);
+      const decoded = decodeInstruction(ix, ix.programId);
       const ixType = decoded.data.instruction;
-      if (ixType === TokenInstruction.Transfer) {
-        if (decoded.keys.destination.pubkey.equals(koraPaymentAddr) ||
-            (decoded.keys.destination.pubkey.toBase58() !== koraPaymentAddr.toBase58() &&
-             ix.keys.some(k => k.pubkey.equals(koraPaymentAddr)))) {
-          const amt = BigInt((decoded.data as any).amount?.toString() ?? '0');
-          if (amt > maxFeeBaseUnits) {
-            throw new Error('Kora fee exceeds estimate.');
-          }
-          feeTransfers++;
-          continue;
+
+      // Kora fee: plain Transfer to the Kora payment address
+      if (ixType === TokenInstruction.Transfer &&
+          decoded.keys.destination.pubkey.equals(koraPaymentAddr)) {
+        const amt = BigInt((decoded.data as any).amount?.toString() ?? '0');
+        if (amt > feeCap) {
+          throw new Error('Kora fee exceeds allowed maximum.');
         }
+        feeTransfers++;
+        continue;
       }
-      if (ixType !== TokenInstruction.TransferChecked && ixType !== TokenInstruction.Transfer) {
-        throw new Error(`Unexpected token instruction type ${ixType} in Kora transfer.`);
+
+      // Main transfer: must be TransferChecked or Transfer with correct recipient/amount
+      if (ixType === TokenInstruction.TransferChecked && mint) {
+        const mintPk = new PublicKey(mint);
+        const tokenProg = ix.programId;
+        const expectedSrc = getAssociatedTokenAddressSync(mintPk, sender, true, tokenProg);
+        const expectedDst = getAssociatedTokenAddressSync(mintPk, recipientPk, true, tokenProg);
+        if (!decoded.keys.source.pubkey.equals(expectedSrc) ||
+            !decoded.keys.destination.pubkey.equals(expectedDst) ||
+            !decoded.keys.mint.pubkey.equals(mintPk) ||
+            (decoded.data as any).amount !== expectedRaw) {
+          throw new Error('Kora main transfer does not match confirmed recipient/amount.');
+        }
+        mainTransfers++;
+        continue;
       }
-      mainTransfers++;
-      continue;
+
+      if (ixType === TokenInstruction.Transfer && mint) {
+        const mintPk = new PublicKey(mint);
+        const tokenProg = ix.programId;
+        const expectedSrc = getAssociatedTokenAddressSync(mintPk, sender, true, tokenProg);
+        const expectedDst = getAssociatedTokenAddressSync(mintPk, recipientPk, true, tokenProg);
+        if (!decoded.keys.source.pubkey.equals(expectedSrc) ||
+            !decoded.keys.destination.pubkey.equals(expectedDst) ||
+            (decoded.data as any).amount !== expectedRaw) {
+          throw new Error('Kora main transfer does not match confirmed recipient/amount.');
+        }
+        mainTransfers++;
+        continue;
+      }
+
+      throw new Error(`Unexpected token instruction type ${ixType} in Kora transfer.`);
     }
 
     if (!mint && p === '11111111111111111111111111111111') {
@@ -719,20 +749,14 @@ export async function signAlertAction(
     if (!account?.address) throw new Error('No authorized account.');
 
     const pubkey = decodeAccountPublicKey(account.address);
-    const message = `anypay:${action}:${alertId}`;
-    const msgBytes = new TextEncoder().encode(message);
-    const msgBase64 = Buffer.from(msgBytes).toString('base64');
-    const addrBase64 = account.address; // already base64 from MWA
+    const msgBytes = new TextEncoder().encode(`anypay:${action}:${alertId}`);
 
-    const signed = await wallet.signMessages({
-      addresses: [addrBase64],
-      payloads: [msgBase64],
+    const [signedMsg] = await wallet.signMessages({
+      addresses: [account.address],
+      payloads: [msgBytes],
     });
 
-    const sigBytes = Buffer.from(signed.signed_payloads[0], 'base64');
-    // MWA returns message+signature concatenated (64-byte sig appended)
-    // The signature is the last 64 bytes
-    const sig = sigBytes.slice(sigBytes.length - 64);
+    const sig = Buffer.from(signedMsg.slice(-64));
     return {
       signatureBase64: sig.toString('base64'),
       walletBase58: pubkey.toBase58(),
