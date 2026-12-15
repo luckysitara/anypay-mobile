@@ -273,7 +273,6 @@ export function OnboardingScreen() {
   const isConnecting = useAppStore((s) => s.isConnectingWallet);
 
   const [page, setPage] = useState(0);
-  const fadeAnim = useRef(new Animated.Value(1)).current;
   const slideAnim = useRef(new Animated.Value(0)).current;
   const progressAnim = useRef(new Animated.Value(0)).current;
 
@@ -283,25 +282,17 @@ export function OnboardingScreen() {
     setPage(next);
   };
 
-  // Auto-play animated story progress bar + smooth slide transition, looping 0 -> 1 -> 2 -> 0
+  // Auto-play animated story progress bar + crisp slide settle, looping 0 -> 1 -> 2 -> 0
   useEffect(() => {
-    fadeAnim.setValue(0.35);
-    slideAnim.setValue(10);
+    slideAnim.setValue(8);
     progressAnim.setValue(0);
 
-    const entrance = Animated.parallel([
-      Animated.timing(fadeAnim, {
-        toValue: 1,
-        duration: 280,
-        useNativeDriver: true,
-      }),
-      Animated.spring(slideAnim, {
-        toValue: 0,
-        friction: 8,
-        tension: 70,
-        useNativeDriver: true,
-      }),
-    ]);
+    const entrance = Animated.spring(slideAnim, {
+      toValue: 0,
+      friction: 8,
+      tension: 80,
+      useNativeDriver: true,
+    });
     entrance.start();
 
     if (isConnecting) {
@@ -327,7 +318,7 @@ export function OnboardingScreen() {
       entrance.stop();
       barAnim.stop();
     };
-  }, [page, isConnecting, fadeAnim, slideAnim, progressAnim]);
+  }, [page, isConnecting, slideAnim, progressAnim]);
 
   const handleConnect = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -396,7 +387,6 @@ export function OnboardingScreen() {
           style={[
             styles.stage,
             {
-              opacity: fadeAnim,
               transform: [{ translateY: slideAnim }],
             },
           ]}
@@ -481,10 +471,10 @@ export function OnboardingScreen() {
 
       {/* Bottom Copy + Always-Available Capsule CTA */}
       <View style={[styles.bottomSection, { paddingBottom: Math.max(insets.bottom + 18, 28) }]}>
-        <Animated.View style={[styles.copyBlock, { opacity: fadeAnim }]}>
+        <View style={styles.copyBlock}>
           <Text style={styles.headline}>{slide.title}</Text>
           <Text style={styles.subtitle}>{slide.subtitle}</Text>
-        </Animated.View>
+        </View>
 
         <View style={styles.ctaWrap}>
           <Pressable
