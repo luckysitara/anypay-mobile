@@ -10,6 +10,7 @@ import {
   VersionedTransaction,
 } from '@solana/web3.js';
 import {
+  createAssociatedTokenAccountIdempotentInstruction,
   createAssociatedTokenAccountInstruction,
   createTransferCheckedInstruction,
   getAssociatedTokenAddress,
@@ -635,6 +636,7 @@ export async function buildTransferTx(params: {
   decimals?: number;
   reference?: string;
   memo?: string;
+  skipSenderAtaCheck?: boolean;
 }) {
   const conn = getConnection(params.cluster);
   const senderPubkey = new PublicKey(params.sender);
@@ -670,7 +672,7 @@ export async function buildTransferTx(params: {
       conn.getAccountInfo(recipientAta, 'confirmed'),
     ]);
 
-    if (!senderAtaInfo) {
+    if (!senderAtaInfo && !params.skipSenderAtaCheck) {
       throw new Error('Sender wallet does not hold an account for this SPL token.');
     }
     if (!recipientAtaInfo) {
@@ -759,6 +761,7 @@ export async function buildSwapPaymentTx(params: {
   const isSelfSwap = params.sender.trim() === params.recipient.trim();
 
   let destinationTokenAccount: string | undefined;
+  let createRecipientAtaIx: TransactionInstruction | null = null;
   if (!isSelfSwap) {
     const recipientPubkey = new PublicKey(params.recipient);
     const outputMintPubkey = new PublicKey(params.outputMint);
@@ -766,8 +769,11 @@ export async function buildSwapPaymentTx(params: {
     const recipientAtaInfo = await conn.getAccountInfo(recipientAta, 'confirmed');
 
     if (!recipientAtaInfo) {
-      throw new Error(
-        'Recipient does not have a destination token account initialized yet for Jupiter direct swap.'
+      createRecipientAtaIx = createAssociatedTokenAccountIdempotentInstruction(
+        senderPubkey,
+        recipientAta,
+        recipientPubkey,
+        outputMintPubkey
       );
     }
     destinationTokenAccount = recipientAta.toBase58();
@@ -783,6 +789,9 @@ export async function buildSwapPaymentTx(params: {
 
   for (const ix of ixResponse.computeBudgetInstructions) {
     instructions.push(deserializeInstruction(ix));
+  }
+  if (createRecipientAtaIx) {
+    instructions.push(createRecipientAtaIx);
   }
   for (const ix of ixResponse.setupInstructions) {
     instructions.push(deserializeInstruction(ix));

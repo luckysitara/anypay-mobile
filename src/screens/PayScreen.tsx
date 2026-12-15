@@ -43,13 +43,16 @@ import {
   shortenAddress,
   signAndSendTransfer,
   signAndSendSwapPayment,
+  signAndSendSplitPayment,
 } from '../services/wallet';
 import { KNOWN_MINTS, NATIVE_SOL_MINT } from '../services/solana';
 import {
   confirmPaymentOnBackend,
   fetchSwapQuote,
+  getPaymentStatus,
   JupiterQuoteResponse,
 } from '../services/api';
+import { planSplitPayment, type SplitPaymentPlan } from '../services/splitPay';
 import {
   startNfcReader,
   stopNfcReader,
@@ -64,6 +67,7 @@ interface ParsedSolanaPay {
   message?: string;
   memo?: string;
   reference?: string;
+  txRequestPaymentId?: string;
 }
 
 function parsePaymentInput(rawData: string): ParsedSolanaPay | null {
@@ -71,8 +75,18 @@ function parsePaymentInput(rawData: string): ParsedSolanaPay | null {
   if (!data) return null;
 
   if (data.toLowerCase().startsWith('solana:')) {
+    const withoutScheme = data.slice(7);
+
+    // Support Solana Pay Transaction Request URLs: solana:https://.../api/solana-pay/<id>
+    if (/^https?:\/\//i.test(withoutScheme)) {
+      const m = withoutScheme.match(/\/api\/solana-pay\/([A-Za-z0-9_-]+)/);
+      if (m && m[1]) {
+        return { recipient: '', txRequestPaymentId: m[1] };
+      }
+      return null;
+    }
+
     try {
-      const withoutScheme = data.slice(7);
       const [recipientPart, queryString] = withoutScheme.split('?');
       if (!isValidSolanaAddress(recipientPart)) return null;
 
@@ -147,6 +161,7 @@ export function PayScreen() {
   const [scanning, setScanning] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [paying, setPaying] = useState(false);
+  const [payStatusText, setPayStatusText] = useState('Confirming on Solana...');
 
   // Unified Pay form state
   const [recipient, setRecipient] = useState('');
@@ -157,13 +172,19 @@ export function PayScreen() {
   const [referenceKey, setReferenceKey] = useState('');
   /** Requested output token mint (set when scanning a Solana Pay spl-token QR) */
   const [requestedMint, setRequestedMint] = useState<string | null>(null);
+  /** Optional manual override so even plain wallet addresses can settle in USDC */
+  const [settleInUsdc, setSettleInUsdc] = useState(false);
   /** Token the user chooses to pay FROM (enables Jupiter Swap-to-Pay when different from requestedMint!) */
   const [payWithMint, setPayWithMint] = useState<string>(NATIVE_SOL_MINT);
 
-  // Live Jupiter Quote state (for cross-token Pay-With-Any-Token on Mainnet)
+  // Live Jupiter Quote state (for single-token Swap-to-Pay on Mainnet)
   const [jupQuote, setJupQuote] = useState<JupiterQuoteResponse | null>(null);
   const [loadingQuote, setLoadingQuote] = useState(false);
   const [quoteError, setQuoteError] = useState<string | null>(null);
+
+  // Multi-Asset Split-Pay state (e.g. $12 SKR + $8 SOL -> $20 USDC)
+  const [splitPlan, setSplitPlan] = useState<SplitPaymentPlan | null>(null);
+  const [loadingSplit, setLoadingSplit] = useState(false);
 
   const [receiptPayment, setReceiptPayment] = useState<Payment | null>(null);
 
@@ -304,12 +325,32 @@ export function PayScreen() {
   }, [refreshAll]);
 
   const applyParsedPayment = (parsed: ParsedSolanaPay) => {
+    if (parsed.txRequestPaymentId) {
+      getPaymentStatus(parsed.txRequestPaymentId, settings.backendBaseUrl)
+        .then(({ payment }) => {
+          applyParsedPayment({
+            recipient: payment.merchantAddress,
+            amount: payment.tokenAmount.toFixed(6),
+            splToken: payment.mintAddress || USDC_MINT_BY_CLUSTER[payment.cluster],
+            label: payment.merchantName,
+            message: payment.note || undefined,
+            memo: `anypay:${payment.id}`,
+            reference: payment.referenceKey,
+          });
+        })
+        .catch(() => {
+          Alert.alert('Invoice Not Found', 'Could not load this Solana Pay Transaction Request.');
+        });
+      return;
+    }
+
     setRecipient(parsed.recipient);
     setMerchantLabel(parsed.label ?? '');
     if (parsed.amount) setAmountInput(parsed.amount);
     if (parsed.message || parsed.memo) setMemoInput(parsed.message || parsed.memo || '');
     if (parsed.memo && parsed.memo.startsWith('anypay:')) setAnypayMemo(parsed.memo);
     setReferenceKey(parsed.reference ?? '');
+    setSettleInUsdc(false);
     if (parsed.splToken) {
       setRequestedMint(parsed.splToken);
       // Default to paying with the same token if owned, otherwise first funded token (e.g. SOL -> USDC via Jupiter!)
@@ -336,8 +377,10 @@ export function PayScreen() {
     setAnypayMemo('');
     setReferenceKey('');
     setRequestedMint(null);
+    setSettleInUsdc(false);
     setJupQuote(null);
     setQuoteError(null);
+    setSplitPlan(null);
   };
 
   const handlePaste = async () => {
@@ -388,10 +431,13 @@ export function PayScreen() {
     }
   };
 
-  const outputMint = requestedMint ?? payWithMint;
+  const usdcMint = USDC_MINT_BY_CLUSTER[settings.cluster];
+  const effectiveRequestedMint =
+    requestedMint ?? (settleInUsdc && settings.cluster === 'mainnet-beta' ? usdcMint : null);
+  const outputMint = effectiveRequestedMint ?? payWithMint;
   const isCrossTokenSwap =
-    Boolean(requestedMint) &&
-    payWithMint !== requestedMint &&
+    Boolean(effectiveRequestedMint) &&
+    payWithMint !== effectiveRequestedMint &&
     settings.cluster === 'mainnet-beta';
 
   const payTokenInfo = useMemo(() => {
@@ -492,16 +538,69 @@ export function PayScreen() {
   const insufficientBalance =
     walletSession.connected &&
     sortedTokens.length > 0 &&
-    requiredInputAmount > 0 &&
-    requiredInputAmount > payTokenInfo.balance;
+    numericAmount > 0 &&
+    ((requiredInputAmount > 0 && requiredInputAmount > payTokenInfo.balance) ||
+      (isCrossTokenSwap && outputMint === usdcMint && payTokenInfo.usdBalance < numericAmount * 0.99));
+
+  const totalCombinedUsd = useMemo(
+    () => sortedTokens.reduce((sum, t) => sum + (t.usdBalance || 0), 0),
+    [sortedTokens]
+  );
+
+  // Trigger Multi-Asset Split-Pay automatically when settling in USDC on Mainnet,
+  // single selected token cannot cover the amount, but combined portfolio can!
+  const shouldAttemptSplit =
+    walletSession.connected &&
+    settings.cluster === 'mainnet-beta' &&
+    outputMint === usdcMint &&
+    numericAmount > 0 &&
+    insufficientBalance &&
+    totalCombinedUsd >= numericAmount;
+
+  useEffect(() => {
+    if (!shouldAttemptSplit) {
+      setSplitPlan(null);
+      setLoadingSplit(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingSplit(true);
+    const timer = setTimeout(async () => {
+      try {
+        const plan = await planSplitPayment({
+          tokens: sortedTokens,
+          targetUsdcAmount: numericAmount,
+          usdcMint,
+          backendBaseUrl: settings.backendBaseUrl,
+        });
+        if (!cancelled) {
+          setSplitPlan(plan);
+          setLoadingSplit(false);
+        }
+      } catch {
+        if (!cancelled) {
+          setSplitPlan(null);
+          setLoadingSplit(false);
+        }
+      }
+    }, 450);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [shouldAttemptSplit, sortedTokens, numericAmount, usdcMint, settings.backendBaseUrl]);
+
+  const useSplitPay = Boolean(shouldAttemptSplit && splitPlan?.canSplit && !loadingSplit);
 
   const canPay =
     walletSession.connected &&
     recipientValid &&
     numericAmount > 0 &&
-    !insufficientBalance &&
     !paying &&
-    (!isCrossTokenSwap || (Boolean(jupQuote) && !loadingQuote));
+    (useSplitPay ||
+      (!insufficientBalance && (!isCrossTokenSwap || (Boolean(jupQuote) && !loadingQuote))));
 
   const handleSetMax = () => {
     if (isCrossTokenSwap) return;
@@ -525,15 +624,33 @@ export function PayScreen() {
     if (!canPay) return;
 
     setPaying(true);
+    setPayStatusText('Confirming on Solana...');
     try {
       let result;
-      if (isCrossTokenSwap && jupQuote) {
+      if (useSplitPay && splitPlan?.canSplit) {
+        result = await signAndSendSplitPayment({
+          cluster: settings.cluster,
+          recipientBase58: recipientTrimmed,
+          usdcMint,
+          totalUsdcAmount: numericAmount,
+          swapLegs: splitPlan.swapLegs.map((l) => ({
+            symbol: l.token.symbol,
+            quoteResponse: l.quote,
+          })),
+          reference: referenceKey || undefined,
+          memo: anypayMemo || memoInput.trim() || undefined,
+          authToken: walletSession.authToken || undefined,
+          backendBaseUrl: settings.backendBaseUrl,
+          onProgress: (msg) => setPayStatusText(msg),
+        });
+      } else if (isCrossTokenSwap && jupQuote) {
         result = await signAndSendSwapPayment({
           cluster: settings.cluster,
           recipientBase58: recipientTrimmed,
           outputMint,
           quoteResponse: jupQuote,
           reference: referenceKey || undefined,
+          memo: anypayMemo || memoInput.trim() || undefined,
           authToken: walletSession.authToken || undefined,
           backendBaseUrl: settings.backendBaseUrl,
         });
@@ -546,7 +663,7 @@ export function PayScreen() {
           splMint,
           decimals: payTokenInfo.decimals,
           referenceBase58: referenceKey || undefined,
-          memo: memoInput.trim() || undefined,
+          memo: anypayMemo || memoInput.trim() || undefined,
           authToken: walletSession.authToken || undefined,
           backendBaseUrl: settings.backendBaseUrl,
         });
@@ -561,6 +678,13 @@ export function PayScreen() {
             confirmPaymentOnBackend(payId, result.signature, settings.backendBaseUrl).catch(() => {});
           }
         }
+        const splitSymbols =
+          useSplitPay && splitPlan?.canSplit
+            ? [
+                ...(splitPlan.existingUsdcUsed > 0 ? ['USDC'] : []),
+                ...splitPlan.swapLegs.map((l) => l.token.symbol),
+              ].join('+') + '→USDC'
+            : null;
         const paymentRecord: Payment = {
           id: `pay_${Date.now()}`,
           referenceKey: referenceKey || result.signature,
@@ -570,9 +694,11 @@ export function PayScreen() {
           fiatAmount: fiatValue > 0 ? Number(fiatValue.toFixed(2)) : usdValue,
           fiatCurrency: fiatValue > 0 ? selectedCurrency : FIAT_CURRENCIES[0],
           exchangeRatePerUsdc: activeFiatRate || 1,
-          tokenSymbol: isCrossTokenSwap
-            ? `${payTokenInfo.symbol}→${outputTokenSymbol}`
-            : payTokenInfo.symbol,
+          tokenSymbol: splitSymbols
+            ? splitSymbols
+            : isCrossTokenSwap
+              ? `${payTokenInfo.symbol}→${outputTokenSymbol}`
+              : payTokenInfo.symbol,
           mintAddress: outputMint === NATIVE_SOL_MINT ? undefined : outputMint,
           tokenAmount: numericAmount,
           totalUsdcAmount: usdValue,
@@ -705,6 +831,37 @@ export function PayScreen() {
                 </Pressable>
               ))}
             </ScrollView>
+
+            {/* Optional Recipient Settlement Toggle on Mainnet when paying a plain wallet address */}
+            {!requestedMint && settings.cluster === 'mainnet-beta' ? (
+              <View style={styles.settleRow}>
+                <Text style={styles.settleLabel}>Recipient receives</Text>
+                <View style={styles.settlePills}>
+                  <Pressable
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setSettleInUsdc(false);
+                    }}
+                    style={[styles.settlePill, !settleInUsdc && styles.settlePillActive]}
+                  >
+                    <Text style={[styles.settlePillText, !settleInUsdc && styles.settlePillTextActive]}>
+                      Same ({payTokenInfo.symbol})
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setSettleInUsdc(true);
+                    }}
+                    style={[styles.settlePill, settleInUsdc && styles.settlePillActive]}
+                  >
+                    <Text style={[styles.settlePillText, settleInUsdc && styles.settlePillTextActive]}>
+                      USDC (Any Token)
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
           </View>
         ) : null}
 
@@ -767,11 +924,11 @@ export function PayScreen() {
             ) : null}
           </View>
 
-          {/* Pay With Selector (Supports Direct Transfer + Jupiter Swap-to-Pay!) */}
+          {/* Pay With Selector (Supports Direct Transfer, Jupiter Swap-to-Pay & Multi-Asset Split-Pay!) */}
           <View style={styles.fieldGroup}>
             <View style={styles.labelRow}>
               <Text style={styles.fieldLabel}>
-                {requestedMint ? `Pay With (Settles in ${outputTokenSymbol})` : 'Pay With'}
+                {effectiveRequestedMint ? `Pay With (Settles in ${outputTokenSymbol})` : 'Pay With'}
               </Text>
               <Text style={styles.balHint}>
                 Bal: {formatTokenQty(payTokenInfo.balance)} {payTokenInfo.symbol}
@@ -813,6 +970,37 @@ export function PayScreen() {
                 );
               })}
             </ScrollView>
+
+            {/* Optional Recipient Settlement Toggle on Mainnet when paying a plain wallet address */}
+            {!requestedMint && settings.cluster === 'mainnet-beta' ? (
+              <View style={styles.settleRow}>
+                <Text style={styles.settleLabel}>Recipient receives</Text>
+                <View style={styles.settlePills}>
+                  <Pressable
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setSettleInUsdc(false);
+                    }}
+                    style={[styles.settlePill, !settleInUsdc && styles.settlePillActive]}
+                  >
+                    <Text style={[styles.settlePillText, !settleInUsdc && styles.settlePillTextActive]}>
+                      Same ({payTokenInfo.symbol})
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setSettleInUsdc(true);
+                    }}
+                    style={[styles.settlePill, settleInUsdc && styles.settlePillActive]}
+                  >
+                    <Text style={[styles.settlePillText, settleInUsdc && styles.settlePillTextActive]}>
+                      USDC (Any Token)
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
           </View>
 
           {/* Amount Input */}
@@ -853,7 +1041,7 @@ export function PayScreen() {
             </View>
 
             {/* Live Jupiter Quote Preview */}
-            {isCrossTokenSwap && numericAmount > 0 ? (
+            {isCrossTokenSwap && !shouldAttemptSplit && numericAmount > 0 ? (
               <View style={styles.jupiterBox}>
                 {loadingQuote ? (
                   <View style={styles.jupRow}>
@@ -871,7 +1059,42 @@ export function PayScreen() {
               </View>
             ) : null}
 
-            {insufficientBalance ? (
+            {/* Multi-Asset Split-Pay Card (when no single token covers amount, but combined portfolio does!) */}
+            {shouldAttemptSplit ? (
+              <View style={styles.splitBox}>
+                {loadingSplit ? (
+                  <View style={styles.jupRow}>
+                    <ActivityIndicator size="small" color={Colors.emerald} />
+                    <Text style={styles.splitTitle}>Planning Multi-Asset Split-Pay...</Text>
+                  </View>
+                ) : splitPlan?.canSplit ? (
+                  <View style={{ gap: 5 }}>
+                    <Text style={styles.splitTitle}>
+                      Multi-Asset Split-Pay Ready · 1 Wallet Approval
+                    </Text>
+                    {splitPlan.existingUsdcUsed > 0 ? (
+                      <Text style={styles.splitLegText}>
+                        • {splitPlan.existingUsdcUsed.toFixed(2)} USDC (direct from wallet)
+                      </Text>
+                    ) : null}
+                    {splitPlan.swapLegs.map((leg) => (
+                      <Text key={leg.token.mintAddress} style={styles.splitLegText}>
+                        • ~{formatTokenQty(leg.estimatedInputUi)} {leg.token.symbol} →{' '}
+                        {leg.usdcOutAmount.toFixed(2)} USDC
+                      </Text>
+                    ))}
+                    <Text style={styles.splitMetaText}>
+                      Sends 1 clean {numericAmount.toFixed(2)} USDC tx to recipient ·{' '}
+                      {splitPlan.totalTxCount} txs (~{splitPlan.estimatedGasSol} SOL gas)
+                    </Text>
+                  </View>
+                ) : (
+                  <Text style={styles.errorText}>
+                    {splitPlan?.reason || `Insufficient ${payTokenInfo.symbol} balance`}
+                  </Text>
+                )}
+              </View>
+            ) : insufficientBalance ? (
               <Text style={styles.errorText}>
                 Insufficient {payTokenInfo.symbol} balance
               </Text>
@@ -904,7 +1127,11 @@ export function PayScreen() {
             <View style={styles.summaryRow}>
               <Text style={styles.summaryLabel}>Execution</Text>
               <Text style={styles.summaryVal}>
-                {isCrossTokenSwap ? 'Jupiter Swap v1 (Atomic)' : 'Direct Solana Transfer'}
+                {useSplitPay && splitPlan?.canSplit
+                  ? `Split-Pay (${splitPlan.totalTxCount} txs · 1 sign)`
+                  : isCrossTokenSwap
+                    ? 'Jupiter Swap v1 (Atomic)'
+                    : 'Direct Solana Transfer'}
               </Text>
             </View>
             <View style={styles.summaryRow}>
@@ -920,7 +1147,11 @@ export function PayScreen() {
             </View>
             <View style={styles.summaryRow}>
               <Text style={styles.summaryLabel}>Estimated Network Fee</Text>
-              <Text style={styles.summaryVal}>~0.000005 SOL</Text>
+              <Text style={styles.summaryVal}>
+                {useSplitPay && splitPlan?.canSplit
+                  ? `~${splitPlan.estimatedGasSol} SOL`
+                  : '~0.000005 SOL'}
+              </Text>
             </View>
           </View>
 
@@ -962,16 +1193,18 @@ export function PayScreen() {
                 {paying ? (
                   <View style={styles.ctaInner}>
                     <ActivityIndicator color="#FFFFFF" size="small" />
-                    <Text style={styles.payCtaText}>Confirming on Solana...</Text>
+                    <Text style={styles.payCtaText}>{payStatusText}</Text>
                   </View>
                 ) : (
                   <View style={styles.ctaInner}>
                     <SendIcon size={17} color={canPay ? '#FFFFFF' : Colors.textMuted} />
                     <Text style={[styles.payCtaText, !canPay && { color: Colors.textMuted }]}>
                       {numericAmount > 0
-                        ? isCrossTokenSwap
-                          ? `Swap & Pay ${formatTokenQty(numericAmount)} ${outputTokenSymbol}`
-                          : `Pay ${formatTokenQty(numericAmount)} ${outputTokenSymbol}`
+                        ? useSplitPay
+                          ? `Split & Pay ${formatTokenQty(numericAmount)} USDC`
+                          : isCrossTokenSwap
+                            ? `Swap & Pay ${formatTokenQty(numericAmount)} ${outputTokenSymbol}`
+                            : `Pay ${formatTokenQty(numericAmount)} ${outputTokenSymbol}`
                         : 'Enter Recipient & Amount'}
                     </Text>
                   </View>
@@ -1322,6 +1555,39 @@ const styles = StyleSheet.create({
   },
   jupRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   jupText: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.violet },
+  settleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 6,
+  },
+  settleLabel: { fontFamily: Fonts.medium, fontSize: 12, color: Colors.textSecondary },
+  settlePills: { flexDirection: 'row', gap: 6 },
+  settlePill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
+    backgroundColor: Colors.bgCardLight,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  settlePillActive: {
+    backgroundColor: Colors.emeraldBg,
+    borderColor: Colors.emerald,
+  },
+  settlePillText: { fontFamily: Fonts.semiBold, fontSize: 11, color: Colors.textSecondary },
+  settlePillTextActive: { color: Colors.emeraldDark },
+  splitBox: {
+    backgroundColor: Colors.emeraldBg,
+    borderWidth: 1,
+    borderColor: Colors.emerald,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  splitTitle: { fontFamily: Fonts.bold, fontSize: 12, color: Colors.emeraldDark },
+  splitLegText: { fontFamily: Fonts.semiBold, fontSize: 12, color: Colors.textPrimary },
+  splitMetaText: { fontFamily: Fonts.regular, fontSize: 11, color: Colors.textSecondary, marginTop: 2 },
   fiatPreview: { fontFamily: Fonts.medium, fontSize: 12, color: Colors.textSecondary },
 
   noteInput: {

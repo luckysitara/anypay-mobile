@@ -105,6 +105,8 @@ export function ChargeScreen() {
   const [creatingCharge, setCreatingCharge] = useState(false);
   const [activeChargeId, setActiveChargeId] = useState<string | null>(null);
   const [activeQrUrl, setActiveQrUrl] = useState<string>('');
+  const [activeTxRequestUrl, setActiveTxRequestUrl] = useState<string>('');
+  const [qrMode, setQrMode] = useState<'smart' | 'standard'>('smart');
   const [copiedLink, setCopiedLink] = useState(false);
   const [nfcBroadcasting, setNfcBroadcasting] = useState(false);
   const [receiptPayment, setReceiptPayment] = useState<Payment | null>(null);
@@ -250,6 +252,11 @@ export function ChargeScreen() {
 
       addPayment(newPayment);
       setActiveQrUrl(created.solanaPayUrl);
+      setActiveTxRequestUrl(
+        created.solanaPayTxRequestUrl ||
+          `solana:${api.resolveApiBaseUrl(settings.backendBaseUrl)}/api/solana-pay/${newPayment.id}`
+      );
+      setQrMode(settings.cluster === 'mainnet-beta' ? 'smart' : 'standard');
       setActiveChargeId(newPayment.id);
     } catch (err: any) {
       Alert.alert('Unable to Create Charge', err?.message || 'Could not reach AnyPay backend.');
@@ -287,6 +294,7 @@ export function ChargeScreen() {
     setNfcBroadcasting(false);
     setActiveChargeId(null);
     setActiveQrUrl('');
+    setActiveTxRequestUrl('');
     setAmountInput('0');
     setChargeNote('');
     setTipPercent(0);
@@ -351,14 +359,47 @@ export function ChargeScreen() {
               <CheckIcon size={44} color={Colors.emerald} strokeWidth={3} />
             </View>
           ) : (
-            <View style={styles.qrFrame}>
-              <QRCode
-                value={activeSolanaPayUrl}
-                size={204}
-                backgroundColor="#FFFFFF"
-                color="#0B0D12"
-              />
-            </View>
+            <>
+              {activeTxRequestUrl ? (
+                <View style={styles.qrModeRow}>
+                  <Pressable
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setQrMode('smart');
+                    }}
+                    style={[styles.qrModePill, qrMode === 'smart' && styles.qrModePillActive]}
+                  >
+                    <Text style={[styles.qrModeText, qrMode === 'smart' && styles.qrModeTextActive]}>
+                      Smart QR (Any Token)
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setQrMode('standard');
+                    }}
+                    style={[styles.qrModePill, qrMode === 'standard' && styles.qrModePillActive]}
+                  >
+                    <Text style={[styles.qrModeText, qrMode === 'standard' && styles.qrModeTextActive]}>
+                      Standard QR (USDC)
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : null}
+              <View style={styles.qrFrame}>
+                <QRCode
+                  value={qrMode === 'smart' && activeTxRequestUrl ? activeTxRequestUrl : activeSolanaPayUrl}
+                  size={204}
+                  backgroundColor="#FFFFFF"
+                  color="#0B0D12"
+                />
+              </View>
+              <Text style={styles.qrModeHint}>
+                {qrMode === 'smart' && activeTxRequestUrl
+                  ? 'Solana Pay Transaction Request · External wallets auto-swap SOL/any token → USDC'
+                  : 'Standard Solana Pay Transfer · Direct USDC transfer or AnyPay Swap/Split-Pay'}
+              </Text>
+            </>
           )}
 
           <View style={styles.qrAmountRow}>
@@ -844,6 +885,38 @@ const styles = StyleSheet.create({
     fontFamily: Fonts.semiBold,
     fontSize: 12,
     color: Colors.emeraldDark,
+  },
+  qrModeRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 4,
+  },
+  qrModePill: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: Colors.bgCardLight,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  qrModePillActive: {
+    backgroundColor: Colors.emeraldBg,
+    borderColor: Colors.emerald,
+  },
+  qrModeText: {
+    fontFamily: Fonts.semiBold,
+    fontSize: 11,
+    color: Colors.textSecondary,
+  },
+  qrModeTextActive: {
+    color: Colors.emeraldDark,
+  },
+  qrModeHint: {
+    fontFamily: Fonts.regular,
+    fontSize: 11,
+    color: Colors.textMuted,
+    textAlign: 'center',
+    paddingHorizontal: 8,
   },
   qrFrame: {
     padding: 16,

@@ -1,5 +1,7 @@
 import 'dotenv/config';
 import { createPublicKey, randomBytes, verify as cryptoVerify } from 'crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { PublicKey } from '@solana/web3.js';
 import express from 'express';
 import cors from 'cors';
@@ -357,9 +359,11 @@ app.post('/api/payments', async (req, res) => {
       memo: `anypay:${id}`,
     });
 
+    const publicOrigin = (process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host') || 'anypay.kikhaus.com'}`).replace(/\/+$/, '');
     res.status(201).json({
       payment: toPublicPayment(payment),
       solanaPayUrl: `solana:${payment.merchantAddress}?${qs.toString()}`,
+      solanaPayTxRequestUrl: `solana:${publicOrigin}/api/solana-pay/${id}`,
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Failed to create payment' });
@@ -473,6 +477,7 @@ app.post('/api/tx/build-transfer', async (req, res) => {
       decimals,
       reference,
       memo,
+      skipSenderAtaCheck,
     } = req.body ?? {};
 
     const cluster = parseCluster(rawCluster);
@@ -500,6 +505,7 @@ app.post('/api/tx/build-transfer', async (req, res) => {
       decimals: typeof decimals === 'number' ? decimals : undefined,
       reference: reference || undefined,
       memo: memo || undefined,
+      skipSenderAtaCheck: Boolean(skipSenderAtaCheck),
     });
 
     res.json(built);
@@ -1222,6 +1228,154 @@ app.get('/api/mint-info', async (req, res) => {
     res.json({ owner });
   } catch (err: any) {
     res.status(502).json({ error: err?.message || 'Failed to fetch mint info' });
+  }
+});
+
+// --- Solana Pay Transaction Request Spec (GET metadata + POST dynamic swap/transfer tx) ---
+// Allows ANY external wallet (Phantom, Solflare, Jupiter Mobile, etc.) to scan a merchant QR
+// and pay with whatever funded token they hold — settled in USDC to the merchant!
+const ICON_PATH = path.resolve(process.cwd(), '../src/assets/icon.png');
+app.get('/icon.png', (_req, res) => {
+  if (fs.existsSync(ICON_PATH)) {
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(ICON_PATH);
+    return;
+  }
+  res.status(404).end();
+});
+
+app.get('/api/solana-pay/:id', (req, res) => {
+  if (!checkRateLimit(`solpay-get:${clientIp(req)}`, 40, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
+  const payment = getStoredPayment(req.params.id);
+  if (!payment) {
+    res.status(404).json({ error: 'Payment not found' });
+    return;
+  }
+  const publicOrigin = (
+    process.env.PUBLIC_BASE_URL ||
+    `${req.protocol}://${req.get('host') || 'anypay.kikhaus.com'}`
+  ).replace(/\/+$/, '');
+  res.json({
+    label: `${payment.merchantName} (AnyPay)`,
+    icon: `${publicOrigin}/icon.png`,
+  });
+});
+
+app.post('/api/solana-pay/:id', async (req, res) => {
+  if (!checkRateLimit(`solpay-post:${clientIp(req)}`, 15, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
+  try {
+    const account = String(req.body?.account || '').trim();
+    if (!account || !isValidAddress(account)) {
+      res.status(400).json({ error: 'Valid buyer Solana account is required' });
+      return;
+    }
+
+    const payment = getStoredPayment(req.params.id);
+    if (!payment) {
+      res.status(404).json({ error: 'Payment not found' });
+      return;
+    }
+    if (payment.status === 'paid') {
+      res.status(400).json({ error: 'This invoice has already been paid' });
+      return;
+    }
+    if (payment.status === 'expired') {
+      res.status(400).json({ error: 'This payment link has expired' });
+      return;
+    }
+
+    const usdcMint = payment.mintAddress || USDC_MINT_BY_CLUSTER[payment.cluster];
+    const targetUsdc = payment.totalUsdcAmount;
+    const memo = `anypay:${payment.id}`;
+
+    // Inspect buyer's live balances on chain
+    const [rawTokens, rates] = await Promise.all([
+      getWalletTokenBalances(account, payment.cluster),
+      getLiveRates().catch(() => null),
+    ]);
+
+    const usdcHolding = rawTokens.find((t) => t.mintAddress === usdcMint);
+    if (usdcHolding && usdcHolding.balance >= targetUsdc) {
+      const built = await buildTransferTx({
+        cluster: payment.cluster,
+        sender: account,
+        recipient: payment.merchantAddress,
+        uiAmount: targetUsdc,
+        splMint: usdcMint,
+        decimals: 6,
+        reference: payment.referenceKey,
+        memo,
+      });
+      res.json({
+        transaction: built.transactionBase64,
+        message: `Pay ${payment.fiatCurrencySymbol}${payment.fiatAmount.toLocaleString()} (${targetUsdc.toFixed(2)} USDC) to ${payment.merchantName}`,
+      });
+      return;
+    }
+
+    // If buyer lacks USDC on Mainnet, automatically build a Jupiter ExactOut Swap-to-Pay
+    // from their best funded token (SOL, SKR, BONK, USDT, etc.) settled directly in USDC!
+    if (payment.cluster === 'mainnet-beta') {
+      const SOL_GAS_RESERVE = 0.003;
+      const priced = rawTokens
+        .filter((t) => t.mintAddress !== usdcMint && t.balance > 0)
+        .map((t) => {
+          const usableBalance = t.isNative ? Math.max(t.balance - SOL_GAS_RESERVE, 0) : t.balance;
+          const usdPrice =
+            rates?.prices[t.symbol]?.usdPrice ??
+            t.onchainUsdPrice ??
+            (t.symbol === 'USDT' ? 1.0 : 0);
+          return { ...t, usableBalance, usableUsd: usableBalance * usdPrice };
+        })
+        .filter((t) => t.usableUsd >= targetUsdc * 1.015)
+        .sort((a, b) => b.usableUsd - a.usableUsd);
+
+      const outBaseUnits = String(Math.round(targetUsdc * 1_000_000));
+
+      for (const candidate of priced.slice(0, 3)) {
+        try {
+          const quote = await getJupiterQuote({
+            inputMint: candidate.mintAddress,
+            outputMint: usdcMint,
+            amountBaseUnits: outBaseUnits,
+            swapMode: 'ExactOut',
+            slippageBps: 100,
+          });
+          const maxInUi = Number(quote.otherAmountThreshold || quote.inAmount) / Math.pow(10, candidate.decimals);
+          if (!Number.isFinite(maxInUi) || maxInUi > candidate.usableBalance) continue;
+
+          const built = await buildSwapPaymentTx({
+            cluster: 'mainnet-beta',
+            sender: account,
+            recipient: payment.merchantAddress,
+            outputMint: usdcMint,
+            quoteResponse: quote,
+            reference: payment.referenceKey,
+            memo,
+          });
+
+          res.json({
+            transaction: built.transactionBase64,
+            message: `Pay ${payment.fiatCurrencySymbol}${payment.fiatAmount.toLocaleString()} (${targetUsdc.toFixed(2)} USDC) to ${payment.merchantName} using ${candidate.symbol}`,
+          });
+          return;
+        } catch {
+          // Try next funded token
+        }
+      }
+    }
+
+    res.status(400).json({
+      error: `Insufficient single-token balance for ${targetUsdc.toFixed(2)} USDC. Hold ≥ ${targetUsdc.toFixed(2)} USDC (or ~$${(targetUsdc * 1.02).toFixed(2)} in SOL/any liquid token), or scan with AnyPay Split-Pay.`,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to build Solana Pay transaction' });
   }
 });
 

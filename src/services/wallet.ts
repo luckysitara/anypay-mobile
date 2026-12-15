@@ -965,6 +965,209 @@ export async function signAndSendSwapPayment(
   }
 }
 
+export interface SplitPaymentParams {
+  cluster: Cluster;
+  recipientBase58: string;
+  usdcMint: string;
+  totalUsdcAmount: number;
+  swapLegs: Array<{
+    symbol: string;
+    quoteResponse: JupiterQuoteResponse;
+  }>;
+  reference?: string;
+  memo?: string;
+  authToken?: string;
+  backendBaseUrl?: string;
+  onProgress?: (statusText: string) => void;
+}
+
+/**
+ * Multi-Asset Split-Pay (Consolidate-then-Pay):
+ * 1) Builds self-swap legs (Token A -> USDC, Token B -> USDC into sender's wallet)
+ * 2) Builds 1 clean final USDC transfer (sender -> recipient) with invoice reference/memo
+ * 3) Verifies EVERY swap leg independently (verifySwapTx) + final transfer (verifyTransferTx)
+ * 4) Signs ALL transactions in ONE single MWA approval popup
+ * 5) Broadcasts & confirms swap legs sequentially, then sends the final USDC payment
+ */
+export async function signAndSendSplitPayment(
+  params: SplitPaymentParams
+): Promise<TransferResult> {
+  const {
+    cluster,
+    recipientBase58,
+    usdcMint,
+    totalUsdcAmount,
+    swapLegs,
+    reference,
+    memo,
+    authToken,
+    backendBaseUrl,
+    onProgress,
+  } = params;
+
+  if (cluster !== 'mainnet-beta') {
+    return {
+      success: false,
+      signature: '',
+      error: 'Multi-asset Split-Pay is supported on Solana Mainnet only.',
+    };
+  }
+  if (!isValidSolanaAddress(recipientBase58)) {
+    return { success: false, signature: '', error: 'Invalid recipient Solana address.' };
+  }
+  if (swapLegs.length === 0) {
+    return { success: false, signature: '', error: 'No swap legs provided for Split-Pay.' };
+  }
+
+  const transact = await getMwaTransact();
+  if (!transact) {
+    return {
+      success: false,
+      signature: '',
+      error: 'Solana Mobile Wallet Adapter is unavailable on this device.',
+    };
+  }
+
+  try {
+    const result = await transact(async (wallet: any) => {
+      const auth = await authorizeSession(wallet, cluster, authToken);
+      const account = auth.accounts?.[0];
+      if (!account?.address) {
+        throw new Error('Wallet returned no authorized account.');
+      }
+      const senderPubkey = decodeAccountPublicKey(account.address);
+      const senderBase58 = senderPubkey.toBase58();
+
+      onProgress?.(`Building & verifying ${swapLegs.length + 1} transactions...`);
+
+      // 1. Build & independently verify every self-swap leg (into sender's own USDC ATA)
+      const builtSwaps: Array<{
+        symbol: string;
+        vtx: VersionedTransaction;
+        blockhash: string;
+        lastValidBlockHeight: number;
+      }> = [];
+
+      for (let i = 0; i < swapLegs.length; i++) {
+        const leg = swapLegs[i];
+        const built = await buildSwapTxOnBackend(
+          {
+            cluster: 'mainnet-beta',
+            sender: senderBase58,
+            recipient: senderBase58,
+            outputMint: usdcMint,
+            quoteResponse: leg.quoteResponse,
+          },
+          backendBaseUrl
+        );
+        const vtx = VersionedTransaction.deserialize(Buffer.from(built.transactionBase64, 'base64'));
+        const isExactOut = leg.quoteResponse.swapMode === 'ExactOut';
+        const maxIn = BigInt(
+          isExactOut
+            ? (leg.quoteResponse.otherAmountThreshold || leg.quoteResponse.inAmount)
+            : leg.quoteResponse.inAmount
+        );
+        const minOut = BigInt(
+          isExactOut
+            ? leg.quoteResponse.outAmount
+            : (leg.quoteResponse.otherAmountThreshold || leg.quoteResponse.outAmount)
+        );
+        await verifySwapTx(
+          vtx,
+          senderPubkey,
+          senderBase58,
+          leg.quoteResponse.inputMint,
+          usdcMint,
+          maxIn,
+          minOut,
+          backendBaseUrl
+        );
+        builtSwaps.push({
+          symbol: leg.symbol,
+          vtx,
+          blockhash: built.blockhash,
+          lastValidBlockHeight: built.lastValidBlockHeight,
+        });
+      }
+
+      // 2. Build & verify the single clean final USDC transfer to the recipient
+      const builtFinal = await buildTransferTxOnBackend(
+        {
+          cluster: 'mainnet-beta',
+          sender: senderBase58,
+          recipient: recipientBase58.trim(),
+          uiAmount: totalUsdcAmount,
+          splMint: usdcMint,
+          decimals: 6,
+          reference,
+          memo,
+          skipSenderAtaCheck: true,
+        },
+        backendBaseUrl
+      );
+      const finalTx = Transaction.from(Buffer.from(builtFinal.transactionBase64, 'base64'));
+      verifyTransferTx(finalTx, senderPubkey, recipientBase58.trim(), usdcMint, totalUsdcAmount, 6);
+
+      // 3. ONE single MWA signing prompt for all legs + final transfer
+      onProgress?.('Approve Split-Pay in your wallet...');
+      const allUnsigned: Array<VersionedTransaction | Transaction> = [
+        ...builtSwaps.map((s) => s.vtx),
+        finalTx,
+      ];
+      const signedTxs = await wallet.signTransactions({ transactions: allUnsigned });
+      if (!signedTxs || signedTxs.length !== allUnsigned.length) {
+        throw new Error('Wallet did not return all signed Split-Pay transactions.');
+      }
+
+      // 4. Broadcast & confirm each self-swap leg sequentially before sending to recipient
+      const totalSteps = allUnsigned.length;
+      for (let i = 0; i < builtSwaps.length; i++) {
+        const leg = builtSwaps[i];
+        onProgress?.(`Swapping ${leg.symbol} → USDC (${i + 1}/${totalSteps})...`);
+        const signedBase64 = Buffer.from(signedTxs[i].serialize()).toString('base64');
+        await submitSignedTxOnBackend(
+          {
+            cluster: 'mainnet-beta',
+            signedTransactionBase64: signedBase64,
+            blockhash: leg.blockhash,
+            lastValidBlockHeight: leg.lastValidBlockHeight,
+          },
+          backendBaseUrl
+        );
+      }
+
+      // 5. Broadcast & confirm the single clean USDC payment to the seller
+      onProgress?.(`Sending ${totalUsdcAmount.toFixed(2)} USDC (${totalSteps}/${totalSteps})...`);
+      const finalSignedBase64 = Buffer.from(
+        signedTxs[builtSwaps.length].serialize()
+      ).toString('base64');
+      const finalSubmitted = await submitSignedTxOnBackend(
+        {
+          cluster: 'mainnet-beta',
+          signedTransactionBase64: finalSignedBase64,
+          blockhash: builtFinal.blockhash,
+          lastValidBlockHeight: builtFinal.lastValidBlockHeight,
+        },
+        backendBaseUrl
+      );
+
+      return {
+        success: true,
+        signature: finalSubmitted.signature,
+        authToken: auth.auth_token || authToken,
+      };
+    });
+
+    return result as TransferResult;
+  } catch (err: any) {
+    return {
+      success: false,
+      signature: '',
+      error: err?.message ?? 'Split-Pay failed or was rejected.',
+    };
+  }
+}
+
 export function shortenAddress(address: string, chars = 4): string {
   if (!address || address.length <= chars * 2 + 2) return address;
   return `${address.slice(0, chars)}...${address.slice(-chars)}`;

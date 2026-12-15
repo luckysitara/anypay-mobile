@@ -191,7 +191,7 @@ export async function createPaymentOnBackend(
     cluster: Cluster;
   },
   overrideUrl?: string
-): Promise<{ payment: BackendPaymentRecord; solanaPayUrl: string }> {
+): Promise<{ payment: BackendPaymentRecord; solanaPayUrl: string; solanaPayTxRequestUrl?: string }> {
   try {
     const res = await client(overrideUrl).post('/api/payments', params);
     return res.data;
@@ -240,6 +240,7 @@ export async function buildTransferTxOnBackend(
     decimals?: number;
     reference?: string;
     memo?: string;
+    skipSenderAtaCheck?: boolean;
   },
   overrideUrl?: string
 ): Promise<{
@@ -265,6 +266,7 @@ export async function buildSwapTxOnBackend(
     quoteResponse: JupiterQuoteResponse;
     reference?: string;
     memo?: string;
+    skipSenderAtaCheck?: boolean;
   },
   overrideUrl?: string
 ): Promise<{
