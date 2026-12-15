@@ -58,10 +58,35 @@ const countTriggeredStmt = db.prepare("SELECT COUNT(*) as cnt FROM alerts WHERE 
 
 function rowToAlert(row: any): PriceAlert {
   return {
-    ...row,
+    id: row.id,
+    walletAddress: row.walletAddress,
+    tokenCoinGeckoId: row.tokenCoinGeckoId,
+    tokenSymbol: row.tokenSymbol,
+    alertType: row.alertType,
+    threshold: row.threshold,
     currentValue: row.currentValue ?? null,
+    status: row.status,
+    createdAtMillis: row.createdAtMillis,
     triggeredAtMillis: row.triggeredAtMillis ?? null,
+    expoPushToken: row.expoPushToken,
   };
+}
+
+function sanitizeSymbol(raw: string): string {
+  return raw.replace(/[^A-Za-z0-9]/g, '').slice(0, 12).toUpperCase();
+}
+
+export function toPublicAlert(alert: PriceAlert): Omit<PriceAlert, 'expoPushToken'> {
+  const { expoPushToken, ...rest } = alert;
+  return rest;
+}
+
+const countActiveByWalletStmt = db.prepare(
+  "SELECT COUNT(*) as cnt FROM alerts WHERE walletAddress = ? AND status = 'active'"
+);
+
+export function countActiveByWallet(walletAddress: string): number {
+  return (countActiveByWalletStmt.get(walletAddress) as any).cnt;
 }
 
 export function createAlert(params: {
@@ -77,7 +102,7 @@ export function createAlert(params: {
     id,
     walletAddress: params.walletAddress,
     tokenCoinGeckoId: params.tokenCoinGeckoId.toLowerCase(),
-    tokenSymbol: params.tokenSymbol.toUpperCase(),
+    tokenSymbol: sanitizeSymbol(params.tokenSymbol),
     alertType: params.alertType,
     threshold: params.threshold,
     currentValue: null,

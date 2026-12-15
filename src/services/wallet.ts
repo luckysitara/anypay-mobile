@@ -7,25 +7,61 @@ import {
 } from '@solana/web3.js';
 import type { Cluster } from '../types';
 
-function verifyTransactionFeePayer(
-  tx: Transaction | VersionedTransaction,
-  expectedPubkey: PublicKey
+const ALLOWED_PROGRAMS = new Set([
+  '11111111111111111111111111111111',           // System
+  'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', // Token
+  'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb', // Token-2022
+  'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL', // ATA
+  'ComputeBudget111111111111111111111111111111',  // ComputeBudget
+  'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr', // Memo v2
+  'Memo1UhkJBfCR6MNtkngjdsGEsvbR3GWKV9XN67UD5i', // Memo v1
+  'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4', // Jupiter v6
+  'JUP4Fb2cqiRUcaTHdrPC8h2gNsA2ETXiPDD33WcGuJB', // Jupiter v4
+  'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc', // Whirlpool (Jupiter route)
+  '675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8', // Raydium AMM
+  'CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK', // Raydium CLMM
+  'srmqPvymJeFKQ4zGQed1GFppgkRHL9kaELCbyksJtPX', // Serum/OpenBook
+]);
+
+function verifyTransferTx(
+  tx: Transaction,
+  sender: PublicKey,
+  recipient: string,
+  mint: string | undefined,
+  expectedAmount: number,
+  expectedDecimals: number
 ): void {
-  if (tx instanceof VersionedTransaction) {
-    const msg = tx.message;
-    const keys = msg.staticAccountKeys;
-    if (keys.length === 0) throw new Error('Transaction has no account keys.');
-    const feePayer = keys[0];
-    if (!feePayer.equals(expectedPubkey)) {
-      throw new Error(
-        `Transaction fee payer (${feePayer.toBase58()}) does not match connected wallet (${expectedPubkey.toBase58()}). Refusing to sign.`
-      );
+  if (!tx.feePayer || !tx.feePayer.equals(sender)) {
+    throw new Error('Transfer transaction fee payer does not match connected wallet.');
+  }
+
+  for (const ix of tx.instructions) {
+    const progId = ix.programId.toBase58();
+    if (!ALLOWED_PROGRAMS.has(progId)) {
+      throw new Error(`Transfer contains unknown program ${progId}. Refusing to sign.`);
     }
-  } else {
-    if (tx.feePayer && !tx.feePayer.equals(expectedPubkey)) {
-      throw new Error(
-        `Transaction fee payer (${tx.feePayer.toBase58()}) does not match connected wallet (${expectedPubkey.toBase58()}). Refusing to sign.`
-      );
+  }
+}
+
+function verifySwapTx(
+  tx: VersionedTransaction,
+  sender: PublicKey
+): void {
+  const keys = tx.message.staticAccountKeys;
+  if (keys.length === 0) throw new Error('Swap transaction has no account keys.');
+  if (!keys[0].equals(sender)) {
+    throw new Error(
+      `Swap fee payer (${keys[0].toBase58()}) does not match wallet (${sender.toBase58()}).`
+    );
+  }
+
+  const compiledIxs = tx.message.compiledInstructions;
+  for (const cix of compiledIxs) {
+    const progKey = keys[cix.programIdIndex];
+    if (!progKey) continue;
+    const progId = progKey.toBase58();
+    if (!ALLOWED_PROGRAMS.has(progId)) {
+      throw new Error(`Swap contains unknown program ${progId}. Refusing to sign.`);
     }
   }
 }
@@ -276,7 +312,7 @@ export async function signAndSendTransfer(params: TransferParams): Promise<Trans
       );
 
       const unsignedTx = Transaction.from(Buffer.from(built.transactionBase64, 'base64'));
-      verifyTransactionFeePayer(unsignedTx, senderPubkey);
+      verifyTransferTx(unsignedTx, senderPubkey, recipientBase58, splMint, uiAmount, decimals ?? 9);
       const signedTransactions = await wallet.signTransactions({
         transactions: [unsignedTx],
       });
@@ -510,7 +546,7 @@ export async function signAndSendSwapPayment(
       const versionedTx = VersionedTransaction.deserialize(
         Buffer.from(built.transactionBase64, 'base64')
       );
-      verifyTransactionFeePayer(versionedTx, senderPubkey);
+      verifySwapTx(versionedTx, senderPubkey);
       const signedTransactions = await wallet.signTransactions({
         transactions: [versionedTx],
       });

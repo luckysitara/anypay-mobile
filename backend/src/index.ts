@@ -50,6 +50,8 @@ import {
   dismissAlert,
   checkAlerts,
   getAlertCounts,
+  toPublicAlert,
+  countActiveByWallet,
 } from './lib/alerts.js';
 import { getPortfolioPnl, fetchOhlcv, searchTokens } from './lib/pnl.js';
 
@@ -680,7 +682,15 @@ app.get('/api/tokens/search', async (req, res) => {
 });
 
 // 17. Price alerts CRUD
+const MAX_ACTIVE_ALERTS_PER_WALLET = 50;
+
 app.post('/api/alerts', async (req, res) => {
+  const ip = clientIp(req);
+  if (!checkRateLimit(`alert-create:${ip}`, 10, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
+
   try {
     const {
       walletAddress,
@@ -698,6 +708,11 @@ app.post('/api/alerts', async (req, res) => {
       return;
     }
 
+    if (countActiveByWallet(walletAddress) >= MAX_ACTIVE_ALERTS_PER_WALLET) {
+      res.status(429).json({ error: `Maximum ${MAX_ACTIVE_ALERTS_PER_WALLET} active alerts per wallet` });
+      return;
+    }
+
     const alert = createAlert({
       walletAddress,
       tokenCoinGeckoId,
@@ -707,7 +722,7 @@ app.post('/api/alerts', async (req, res) => {
       expoPushToken: expoPushToken || '',
     });
 
-    res.status(201).json({ alert });
+    res.status(201).json({ alert: toPublicAlert(alert) });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Failed to create alert' });
   }
@@ -720,7 +735,7 @@ app.get('/api/alerts', (req, res) => {
     return;
   }
   const alerts = getAlertsByWallet(wallet);
-  res.json({ alerts });
+  res.json({ alerts: alerts.map(toPublicAlert) });
 });
 
 app.delete('/api/alerts/:id', (req, res) => {
@@ -748,7 +763,7 @@ app.post('/api/alerts/:id/dismiss', (req, res) => {
     res.status(404).json({ error: 'Alert not found or not owned by this wallet' });
     return;
   }
-  res.json({ alert });
+  res.json({ alert: toPublicAlert(alert) });
 });
 
 // Send push notification via Expo's push service (works even when app is closed)
