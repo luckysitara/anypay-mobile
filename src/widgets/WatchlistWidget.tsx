@@ -1,8 +1,9 @@
 import React from 'react';
-import { FlexWidget, TextWidget } from 'react-native-android-widget';
+import { FlexWidget, ImageWidget, TextWidget } from 'react-native-android-widget';
 
-interface WatchlistAlert {
+export interface WatchlistAlert {
   tokenSymbol: string;
+  logoUri?: string;
   alertType: 'above' | 'below';
   threshold: string;
   currentPrice: string;
@@ -10,12 +11,14 @@ interface WatchlistAlert {
   isTriggered: boolean;
 }
 
-interface WatchlistData {
+export interface WatchlistData {
   alerts: WatchlistAlert[];
   activeCount: number;
   triggeredCount: number;
   updatedAt: string;
 }
+
+const ANYPAY_ICON = require('../assets/icon.png');
 
 export function WatchlistWidget({ data }: { data: WatchlistData }) {
   return (
@@ -41,22 +44,14 @@ export function WatchlistWidget({ data }: { data: WatchlistData }) {
         }}
       >
         <FlexWidget style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <FlexWidget
-            style={{
-              width: 24,
-              height: 24,
-              borderRadius: 12,
-              backgroundColor: '#8B5CF6',
-              alignItems: 'center',
-              justifyContent: 'center',
-              marginRight: 6,
-            }}
-          >
-            <TextWidget
-              text="W"
-              style={{ fontSize: 13, fontWeight: '800', color: '#FFFFFF' }}
-            />
-          </FlexWidget>
+          <ImageWidget
+            image={ANYPAY_ICON}
+            imageWidth={24}
+            imageHeight={24}
+            radius={12}
+            resizeMode="cover"
+            style={{ marginRight: 6 }}
+          />
           <TextWidget
             text="Watchlist"
             style={{ fontSize: 14, fontWeight: '700', color: '#111827' }}
@@ -83,6 +78,23 @@ export function WatchlistWidget({ data }: { data: WatchlistData }) {
             text={`${data.activeCount} active`}
             style={{ fontSize: 11, color: '#7C869B' }}
           />
+          <FlexWidget
+            style={{
+              width: 24,
+              height: 24,
+              borderRadius: 12,
+              backgroundColor: '#F3F5F9',
+              alignItems: 'center',
+              justifyContent: 'center',
+              marginLeft: 8,
+            }}
+            clickAction="REFRESH"
+          >
+            <TextWidget
+              text="↻"
+              style={{ fontSize: 13, fontWeight: '700', color: '#09BE74' }}
+            />
+          </FlexWidget>
         </FlexWidget>
       </FlexWidget>
 
@@ -122,26 +134,55 @@ export function WatchlistWidget({ data }: { data: WatchlistData }) {
                 paddingVertical: 6,
               }}
             >
-              <FlexWidget style={{ flexDirection: 'column' }}>
-                <FlexWidget style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <TextWidget
-                    text={alert.tokenSymbol}
-                    style={{ fontSize: 13, fontWeight: '700', color: '#111827' }}
+              <FlexWidget style={{ flexDirection: 'row', alignItems: 'center' }}>
+                {alert.logoUri ? (
+                  <ImageWidget
+                    image={alert.logoUri as `https:${string}`}
+                    imageWidth={22}
+                    imageHeight={22}
+                    radius={11}
+                    resizeMode="cover"
+                    style={{ marginRight: 7 }}
                   />
-                  <TextWidget
-                    text={alert.isTriggered ? ' !' : ` ${alert.alertType === 'above' ? '▲' : '▼'}`}
+                ) : (
+                  <FlexWidget
                     style={{
-                      fontSize: 11,
-                      fontWeight: '600',
-                      color: alert.isTriggered ? '#D97706' : '#7C869B',
-                      marginLeft: 4,
+                      width: 22,
+                      height: 22,
+                      borderRadius: 11,
+                      backgroundColor: '#E5EAF1',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      marginRight: 7,
                     }}
+                  >
+                    <TextWidget
+                      text={alert.tokenSymbol.charAt(0)}
+                      style={{ fontSize: 10, fontWeight: '700', color: '#4B5568' }}
+                    />
+                  </FlexWidget>
+                )}
+                <FlexWidget style={{ flexDirection: 'column' }}>
+                  <FlexWidget style={{ flexDirection: 'row', alignItems: 'center' }}>
+                    <TextWidget
+                      text={alert.tokenSymbol}
+                      style={{ fontSize: 13, fontWeight: '700', color: '#111827' }}
+                    />
+                    <TextWidget
+                      text={alert.isTriggered ? ' !' : ` ${alert.alertType === 'above' ? '▲' : '▼'}`}
+                      style={{
+                        fontSize: 11,
+                        fontWeight: '600',
+                        color: alert.isTriggered ? '#D97706' : '#7C869B',
+                        marginLeft: 4,
+                      }}
+                    />
+                  </FlexWidget>
+                  <TextWidget
+                    text={`Now ${alert.currentPrice}`}
+                    style={{ fontSize: 11, color: '#7C869B', marginTop: 1 }}
                   />
                 </FlexWidget>
-                <TextWidget
-                  text={`Now ${alert.currentPrice}`}
-                  style={{ fontSize: 11, color: '#7C869B', marginTop: 1 }}
-                />
               </FlexWidget>
               <FlexWidget style={{ flexDirection: 'column', alignItems: 'flex-end' }}>
                 <TextWidget

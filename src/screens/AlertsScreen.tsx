@@ -37,6 +37,7 @@ import {
 } from '../services/api';
 import { registerForPushNotifications, sendLocalAlertNotification } from '../services/notifications';
 import { signAlertAction } from '../services/wallet';
+import { syncWatchlistWidget } from '../widgets/syncWidgets';
 import type { PriceAlert, AlertType, TokenSearchResult } from '../types';
 
 const ALERT_TYPE_OPTIONS: { value: AlertType; label: string; icon: 'up' | 'down'; hint: string; unit: string }[] = [
@@ -80,6 +81,7 @@ export function AlertsScreen() {
     try {
       const data = await fetchAlerts(walletSession.publicKeyBase58, settings.backendBaseUrl);
       setAlerts(data);
+      syncWatchlistWidget({ ...useAppStore.getState(), alerts: data });
 
       // Fire local notifications for newly triggered alerts
       const triggered = data.filter((a) => a.status === 'triggered');

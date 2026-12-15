@@ -26,6 +26,7 @@ import {
   TokenPriceData,
 } from '../services/api';
 import type { AlertType } from '../types';
+import { syncPortfolioWidget, syncWatchlistWidget } from '../widgets/syncWidgets';
 
 export const CALCULATOR_SYMBOLS = ['SOL', 'USDC', 'USDT', 'SKR', 'BONK', 'WIF'] as const;
 
@@ -167,7 +168,9 @@ export const useAppStore = create<AppState>()(
 
       disconnectWallet: async () => {
         const token = get().walletSession.authToken;
-        set({ walletSession: defaultWallet, customerTokens: [], onChainSignatures: [] });
+        set({ walletSession: defaultWallet, customerTokens: [], onChainSignatures: [], portfolioPnl: null, alerts: [] });
+        syncPortfolioWidget(get());
+        syncWatchlistWidget(get());
         await deauthorizeWallet(token);
       },
 
@@ -225,6 +228,7 @@ export const useAppStore = create<AppState>()(
               skrDomain: res.skrDomain ?? state.walletSession.skrDomain ?? null,
             },
           }));
+          syncPortfolioWidget(get());
         } catch (err: any) {
           set({
             isLoadingTokens: false,
@@ -257,6 +261,7 @@ export const useAppStore = create<AppState>()(
             settings.backendBaseUrl
           );
           set({ portfolioPnl: pnl, isLoadingPnl: false });
+          syncPortfolioWidget(get());
         } catch {
           set({ isLoadingPnl: false });
         }
@@ -273,6 +278,7 @@ export const useAppStore = create<AppState>()(
             settings.backendBaseUrl
           );
           set({ alerts, isLoadingAlerts: false });
+          syncWatchlistWidget(get());
         } catch {
           set({ isLoadingAlerts: false });
         }
@@ -304,6 +310,7 @@ export const useAppStore = create<AppState>()(
         );
 
         set((state) => ({ alerts: [alert, ...state.alerts] }));
+        syncWatchlistWidget(get());
         return alert;
       },
 
@@ -312,6 +319,7 @@ export const useAppStore = create<AppState>()(
         const { signatureBase64, walletBase58 } = await signAlertAction('delete', alertId);
         await deleteAlertOnBackend(alertId, walletBase58, signatureBase64, settings.backendBaseUrl);
         set((state) => ({ alerts: state.alerts.filter((a) => a.id !== alertId) }));
+        syncWatchlistWidget(get());
       },
 
       dismissTriggeredAlert: async (alertId) => {
@@ -326,6 +334,7 @@ export const useAppStore = create<AppState>()(
         set((state) => ({
           alerts: state.alerts.map((a) => (a.id === alertId ? updated : a)),
         }));
+        syncWatchlistWidget(get());
       },
 
       setExpoPushToken: (token) => set({ expoPushToken: token }),

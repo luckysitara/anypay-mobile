@@ -1,13 +1,14 @@
 import React from 'react';
-import { FlexWidget, TextWidget } from 'react-native-android-widget';
+import { FlexWidget, ImageWidget, TextWidget } from 'react-native-android-widget';
 
-interface PortfolioData {
+export interface PortfolioData {
   totalUsd: string;
   pnl24h: string;
   pnlPct: string;
   isPositive: boolean;
   tokens: Array<{
     symbol: string;
+    logoUri?: string;
     usdBalance: string;
     changePct: string;
     isUp: boolean;
@@ -15,6 +16,8 @@ interface PortfolioData {
   walletShort: string;
   updatedAt: string;
 }
+
+const ANYPAY_ICON = require('../assets/icon.png');
 
 export function PortfolioWidget({ data }: { data: PortfolioData }) {
   return (
@@ -40,26 +43,14 @@ export function PortfolioWidget({ data }: { data: PortfolioData }) {
         }}
       >
         <FlexWidget style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <FlexWidget
-            style={{
-              width: 24,
-              height: 24,
-              borderRadius: 12,
-              backgroundColor: '#09BE74',
-              alignItems: 'center',
-              justifyContent: 'center',
-              marginRight: 6,
-            }}
-          >
-            <TextWidget
-              text="A"
-              style={{
-                fontSize: 13,
-                fontWeight: '800',
-                color: '#FFFFFF',
-              }}
-            />
-          </FlexWidget>
+          <ImageWidget
+            image={ANYPAY_ICON}
+            imageWidth={24}
+            imageHeight={24}
+            radius={12}
+            resizeMode="cover"
+            style={{ marginRight: 6 }}
+          />
           <TextWidget
             text="AnyPay"
             style={{
@@ -69,13 +60,32 @@ export function PortfolioWidget({ data }: { data: PortfolioData }) {
             }}
           />
         </FlexWidget>
-        <TextWidget
-          text={data.walletShort}
-          style={{
-            fontSize: 11,
-            color: '#7C869B',
-          }}
-        />
+        <FlexWidget style={{ flexDirection: 'row', alignItems: 'center' }}>
+          <TextWidget
+            text={data.walletShort}
+            style={{
+              fontSize: 11,
+              color: '#7C869B',
+            }}
+          />
+          <FlexWidget
+            style={{
+              width: 24,
+              height: 24,
+              borderRadius: 12,
+              backgroundColor: '#F3F5F9',
+              alignItems: 'center',
+              justifyContent: 'center',
+              marginLeft: 8,
+            }}
+            clickAction="REFRESH"
+          >
+            <TextWidget
+              text="↻"
+              style={{ fontSize: 13, fontWeight: '700', color: '#09BE74' }}
+            />
+          </FlexWidget>
+        </FlexWidget>
       </FlexWidget>
 
       {/* Balance + PnL */}
@@ -140,22 +150,33 @@ export function PortfolioWidget({ data }: { data: PortfolioData }) {
             }}
           >
             <FlexWidget style={{ flexDirection: 'row', alignItems: 'center' }}>
-              <FlexWidget
-                style={{
-                  width: 20,
-                  height: 20,
-                  borderRadius: 10,
-                  backgroundColor: '#F2F4F8',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  marginRight: 6,
-                }}
-              >
-                <TextWidget
-                  text={token.symbol.charAt(0)}
-                  style={{ fontSize: 10, fontWeight: '700', color: '#4B5568' }}
+              {token.logoUri ? (
+                <ImageWidget
+                  image={token.logoUri as `https:${string}`}
+                  imageWidth={20}
+                  imageHeight={20}
+                  radius={10}
+                  resizeMode="cover"
+                  style={{ marginRight: 6 }}
                 />
-              </FlexWidget>
+              ) : (
+                <FlexWidget
+                  style={{
+                    width: 20,
+                    height: 20,
+                    borderRadius: 10,
+                    backgroundColor: '#F2F4F8',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    marginRight: 6,
+                  }}
+                >
+                  <TextWidget
+                    text={token.symbol.charAt(0)}
+                    style={{ fontSize: 10, fontWeight: '700', color: '#4B5568' }}
+                  />
+                </FlexWidget>
+              )}
               <TextWidget
                 text={token.symbol}
                 style={{ fontSize: 12, fontWeight: '600', color: '#111827' }}
