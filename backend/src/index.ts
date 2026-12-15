@@ -722,10 +722,18 @@ app.post('/api/alerts', async (req, res) => {
       expoPushToken,
     } = req.body ?? {};
 
-    if (!walletAddress || !tokenCoinGeckoId || !alertType || threshold === undefined) {
+    const { signature } = req.body ?? {};
+
+    if (!walletAddress || !tokenCoinGeckoId || !alertType || threshold === undefined || !signature) {
       res.status(400).json({
-        error: 'walletAddress, tokenCoinGeckoId, alertType, and threshold are required',
+        error: 'walletAddress, tokenCoinGeckoId, alertType, threshold, and signature are required',
       });
+      return;
+    }
+
+    const expectedMsg = `anypay:create-alert:${walletAddress}`;
+    if (!verifyWalletSignature(walletAddress, expectedMsg, signature)) {
+      res.status(401).json({ error: 'Invalid wallet signature' });
       return;
     }
 

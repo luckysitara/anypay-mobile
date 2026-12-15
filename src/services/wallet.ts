@@ -1,5 +1,6 @@
 import { Buffer } from 'buffer';
 import {
+  Connection,
   Keypair,
   PublicKey,
   SystemInstruction,
@@ -97,7 +98,7 @@ function verifyTransferTx(
   }
 }
 
-const MAX_KORA_FEE_USDC = 50_000n; // 0.05 USDC (6 decimals)
+const MAX_KORA_FEE_UI = 0.05; // 0.05 tokens max fee regardless of estimate
 
 function verifyKoraTransferTx(
   tx: Transaction,
@@ -116,7 +117,8 @@ function verifyKoraTransferTx(
 
   const recipientPk = new PublicKey(recipient);
   const expectedRaw = BigInt(Math.round(uiAmount * 10 ** decimals));
-  const feeCap = maxFeeBaseUnits < MAX_KORA_FEE_USDC ? maxFeeBaseUnits : MAX_KORA_FEE_USDC;
+  const hardCap = BigInt(Math.round(MAX_KORA_FEE_UI * 10 ** decimals));
+  const feeCap = maxFeeBaseUnits < hardCap ? maxFeeBaseUnits : hardCap;
   let mainTransfers = 0;
   let feeTransfers = 0;
 
@@ -190,10 +192,15 @@ function verifyKoraTransferTx(
   if (feeTransfers !== 1) throw new Error(`Expected 1 Kora fee transfer, found ${feeTransfers}.`);
 }
 
-function verifySwapTx(
+async function verifySwapTx(
   tx: VersionedTransaction,
-  sender: PublicKey
-): void {
+  sender: PublicKey,
+  recipientBase58: string,
+  inputMint: string,
+  outputMint: string,
+  maxInAmount: bigint,
+  minOutAmount: bigint,
+): Promise<void> {
   const keys = tx.message.staticAccountKeys;
   if (keys.length === 0) throw new Error('Swap transaction has no account keys.');
   if (!keys[0].equals(sender)) {
@@ -209,6 +216,63 @@ function verifySwapTx(
     if (!SWAP_PROGRAMS.has(progId)) {
       throw new Error(`Swap contains unknown program ${progId}. Refusing to sign.`);
     }
+  }
+
+  const conn = new Connection('https://api.mainnet-beta.solana.com', 'confirmed');
+  const inputMintPk = new PublicKey(inputMint);
+  const outputMintPk = new PublicKey(outputMint);
+  const recipientPk = new PublicKey(recipientBase58);
+
+  const senderInputAta = getAssociatedTokenAddressSync(inputMintPk, sender, true);
+  const recipientOutputAta = getAssociatedTokenAddressSync(outputMintPk, recipientPk, true);
+
+  const simResult = await conn.simulateTransaction(tx, {
+    sigVerify: false,
+    accounts: {
+      addresses: [senderInputAta.toBase58(), recipientOutputAta.toBase58()],
+      encoding: 'jsonParsed',
+    },
+  });
+
+  if (simResult.value.err) {
+    throw new Error(`Swap simulation failed: ${JSON.stringify(simResult.value.err)}`);
+  }
+
+  const accounts = simResult.value.accounts;
+  if (!accounts || accounts.length < 2) {
+    throw new Error('Swap simulation returned no account data.');
+  }
+
+  const senderAcct = accounts[0];
+  const recipientAcct = accounts[1];
+
+  const senderPostBal = BigInt(
+    (senderAcct?.data as any)?.parsed?.info?.tokenAmount?.amount ?? '0'
+  );
+  const recipientPostBal = BigInt(
+    (recipientAcct?.data as any)?.parsed?.info?.tokenAmount?.amount ?? '0'
+  );
+
+  const [senderPreInfo, recipientPreInfo] = await Promise.all([
+    conn.getTokenAccountBalance(senderInputAta, 'confirmed').catch(() => null),
+    conn.getTokenAccountBalance(recipientOutputAta, 'confirmed').catch(() => null),
+  ]);
+
+  const senderPreBal = BigInt(senderPreInfo?.value?.amount ?? '0');
+  const recipientPreBal = BigInt(recipientPreInfo?.value?.amount ?? '0');
+
+  const spent = senderPreBal - senderPostBal;
+  const received = recipientPostBal - recipientPreBal;
+
+  if (spent > maxInAmount) {
+    throw new Error(
+      `Swap spends ${spent} input tokens, exceeds max ${maxInAmount}. Refusing to sign.`
+    );
+  }
+  if (received < minOutAmount) {
+    throw new Error(
+      `Swap delivers ${received} output tokens to merchant, below minimum ${minOutAmount}.`
+    );
   }
 }
 import {
@@ -697,7 +761,20 @@ export async function signAndSendSwapPayment(
       const versionedTx = VersionedTransaction.deserialize(
         Buffer.from(built.transactionBase64, 'base64')
       );
-      verifySwapTx(versionedTx, senderPubkey);
+
+      const slippageMul = 1 + (quoteResponse.slippageBps / 10_000);
+      const maxIn = BigInt(Math.ceil(Number(quoteResponse.inAmount) * slippageMul));
+      const minOut = BigInt(quoteResponse.otherAmountThreshold || quoteResponse.outAmount);
+
+      await verifySwapTx(
+        versionedTx,
+        senderPubkey,
+        recipientBase58,
+        quoteResponse.inputMint,
+        outputMint,
+        maxIn,
+        minOut,
+      );
       const signedTransactions = await wallet.signTransactions({
         transactions: [versionedTx],
       });
@@ -736,8 +813,8 @@ export function shortenAddress(address: string, chars = 4): string {
 }
 
 export async function signAlertAction(
-  action: 'delete' | 'dismiss',
-  alertId: string,
+  action: 'delete' | 'dismiss' | 'create-alert',
+  identifier: string,
   authToken?: string
 ): Promise<{ signatureBase64: string; walletBase58: string }> {
   const transact = await getMwaTransact();
@@ -749,7 +826,7 @@ export async function signAlertAction(
     if (!account?.address) throw new Error('No authorized account.');
 
     const pubkey = decodeAccountPublicKey(account.address);
-    const msgBytes = new TextEncoder().encode(`anypay:${action}:${alertId}`);
+    const msgBytes = new TextEncoder().encode(`anypay:${action}:${identifier}`);
 
     const [signedMsg] = await wallet.signMessages({
       addresses: [account.address],
