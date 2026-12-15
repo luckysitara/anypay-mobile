@@ -572,7 +572,9 @@ export async function connectWallet(
             ? 'Solflare'
             : auth.wallet_uri_base?.includes('backpack')
               ? 'Backpack'
-              : 'Solana Wallet');
+              : auth.wallet_uri_base?.includes('seedvault')
+                ? 'Seed Vault'
+                : 'Solana Wallet');
 
       return {
         success: true,

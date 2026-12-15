@@ -95,7 +95,9 @@ function TopBar() {
         : walletSession.connected
           ? walletSession.hasSeekerGenesisToken
             ? 'Hi, Seeker'
-            : `Hi, ${shortenAddress(walletSession.publicKeyBase58, 4)}`
+            : walletSession.walletLabel && walletSession.walletLabel !== 'Solana Wallet'
+              ? `Hi, ${walletSession.walletLabel}`
+              : `Hi, ${shortenAddress(walletSession.publicKeyBase58, 4)}`
           : 'AnyPay';
 
   return (
