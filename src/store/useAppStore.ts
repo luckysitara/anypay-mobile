@@ -66,6 +66,7 @@ interface AppState {
   toggleHideBalances: () => void;
   setSettingsOpen: (open: boolean) => void;
   completeOnboarding: () => void;
+  resetOnboarding: () => void;
   setBackendTestResult: (r: string | null) => void;
   clearWalletError: () => void;
   disconnectWallet: () => Promise<void>;
@@ -163,6 +164,7 @@ export const useAppStore = create<AppState>()(
       toggleHideBalances: () => set((s) => ({ hideBalances: !s.hideBalances })),
       setSettingsOpen: (open) => set({ settingsOpen: open }),
       completeOnboarding: () => set({ hasOnboarded: true }),
+      resetOnboarding: () => set({ hasOnboarded: false, settingsOpen: false }),
       setBackendTestResult: (r) => set({ backendTestResult: r }),
       clearWalletError: () => set({ walletError: null }),
 

@@ -33,6 +33,7 @@ export function SettingsScreen({ onClose }: Props) {
   const connectRealWallet = useAppStore((s) => s.connectRealWallet);
   const isConnecting = useAppStore((s) => s.isConnectingWallet);
   const disconnectWallet = useAppStore((s) => s.disconnectWallet);
+  const resetOnboarding = useAppStore((s) => s.resetOnboarding);
   const [merchantNameDraft, setMerchantNameDraft] = useState(settings.merchantName);
   const [merchantWalletDraft, setMerchantWalletDraft] = useState(settings.merchantWalletAddress);
   const [customRpcDraft, setCustomRpcDraft] = useState(settings.customRpcUrl);
@@ -344,6 +345,21 @@ export function SettingsScreen({ onClose }: Props) {
             <CoinGeckoAttribution variant="banner" />
             <CoinGeckoAttribution variant="badge" isOnChainData />
           </View>
+        </View>
+
+        {/* Welcome Tour */}
+        <View style={styles.card}>
+          <Text style={styles.heading}>Welcome Tour</Text>
+          <Pressable
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              onClose?.();
+              resetOnboarding();
+            }}
+            style={({ pressed }) => [styles.outlineBtn, { flex: 0 }, pressed && { opacity: 0.75 }]}
+          >
+            <Text style={styles.outlineBtnText}>Replay Onboarding</Text>
+          </Pressable>
         </View>
 
         <View style={{ height: 36 }} />
