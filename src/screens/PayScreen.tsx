@@ -630,9 +630,11 @@ export function PayScreen() {
       if (useSplitPay && splitPlan?.canSplit) {
         result = await signAndSendSplitPayment({
           cluster: settings.cluster,
+          senderBase58: walletSession.publicKeyBase58,
           recipientBase58: recipientTrimmed,
           usdcMint,
           totalUsdcAmount: numericAmount,
+          existingUsdcUsed: splitPlan.existingUsdcUsed,
           swapLegs: splitPlan.swapLegs.map((l) => ({
             symbol: l.token.symbol,
             quoteResponse: l.quote,
@@ -675,7 +677,12 @@ export function PayScreen() {
         if (anypayMemo.startsWith('anypay:')) {
           const payId = anypayMemo.slice(7).trim();
           if (payId) {
-            confirmPaymentOnBackend(payId, result.signature, settings.backendBaseUrl).catch(() => {});
+            confirmPaymentOnBackend(
+              payId,
+              result.signature,
+              settings.backendBaseUrl,
+              result.signatures
+            ).catch(() => {});
           }
         }
         const splitSymbols =
@@ -1070,22 +1077,25 @@ export function PayScreen() {
                 ) : splitPlan?.canSplit ? (
                   <View style={{ gap: 5 }}>
                     <Text style={styles.splitTitle}>
-                      Multi-Asset Split-Pay Ready · 1 Wallet Approval
+                      {splitPlan.isAtomicBundle
+                        ? 'Atomic Jito Bundle · 1 Wallet Approval'
+                        : 'Auto Swap-to-Pay Ready · 1 Wallet Approval'}
                     </Text>
                     {splitPlan.existingUsdcUsed > 0 ? (
                       <Text style={styles.splitLegText}>
-                        • {splitPlan.existingUsdcUsed.toFixed(2)} USDC (direct from wallet)
+                        • {splitPlan.existingUsdcUsed.toFixed(2)} USDC → Seller (direct)
                       </Text>
                     ) : null}
                     {splitPlan.swapLegs.map((leg) => (
                       <Text key={leg.token.mintAddress} style={styles.splitLegText}>
                         • ~{formatTokenQty(leg.estimatedInputUi)} {leg.token.symbol} →{' '}
-                        {leg.usdcOutAmount.toFixed(2)} USDC
+                        {leg.usdcOutAmount.toFixed(2)} USDC to Seller
                       </Text>
                     ))}
                     <Text style={styles.splitMetaText}>
-                      Sends 1 clean {numericAmount.toFixed(2)} USDC tx to recipient ·{' '}
-                      {splitPlan.totalTxCount} txs (~{splitPlan.estimatedGasSol} SOL gas)
+                      {splitPlan.isAtomicBundle
+                        ? `All-or-nothing in 1 block (${splitPlan.totalTxCount} txs · ~${splitPlan.estimatedGasSol} SOL incl. Jito tip)`
+                        : `1 atomic tx (~${splitPlan.estimatedGasSol} SOL gas)`}
                     </Text>
                   </View>
                 ) : (
@@ -1128,7 +1138,9 @@ export function PayScreen() {
               <Text style={styles.summaryLabel}>Execution</Text>
               <Text style={styles.summaryVal}>
                 {useSplitPay && splitPlan?.canSplit
-                  ? `Split-Pay (${splitPlan.totalTxCount} txs · 1 sign)`
+                  ? splitPlan.isAtomicBundle
+                    ? `Atomic Jito Bundle (${splitPlan.totalTxCount} txs · 1 sign)`
+                    : 'Jupiter Swap v1 (Atomic)'
                   : isCrossTokenSwap
                     ? 'Jupiter Swap v1 (Atomic)'
                     : 'Direct Solana Transfer'}

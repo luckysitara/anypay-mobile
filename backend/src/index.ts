@@ -30,8 +30,10 @@ import {
   isValidAddress,
   parseCluster,
   submitAndConfirmSignedTx,
+  verifyBundleSignaturesOnChain,
   verifySignatureOnChain,
 } from './lib/solana.js';
+import { submitJitoBundle } from './lib/jito.js';
 import {
   createStoredPayment,
   getPaymentCounts,
@@ -486,6 +488,9 @@ app.post('/api/tx/build-transfer', async (req, res) => {
       reference,
       memo,
       skipSenderAtaCheck,
+      asVersioned,
+      jitoTipLamports,
+      jitoTipAccount,
     } = req.body ?? {};
 
     const cluster = parseCluster(rawCluster);
@@ -514,6 +519,9 @@ app.post('/api/tx/build-transfer', async (req, res) => {
       reference: reference || undefined,
       memo: memo || undefined,
       skipSenderAtaCheck: Boolean(skipSenderAtaCheck),
+      asVersioned: Boolean(asVersioned),
+      jitoTipLamports: jitoTipLamports !== undefined ? Number(jitoTipLamports) : undefined,
+      jitoTipAccount: jitoTipAccount ? String(jitoTipAccount) : undefined,
     });
 
     res.json(built);
@@ -529,7 +537,17 @@ app.post('/api/tx/build-swap', async (req, res) => {
     return;
   }
   try {
-    const { cluster: rawCluster, sender, recipient, outputMint, quoteResponse, reference, memo } = req.body ?? {};
+    const {
+      cluster: rawCluster,
+      sender,
+      recipient,
+      outputMint,
+      quoteResponse,
+      reference,
+      memo,
+      jitoTipLamports,
+      jitoTipAccount,
+    } = req.body ?? {};
     const cluster = parseCluster(rawCluster);
 
     if (!sender || !isValidAddress(sender) || !recipient || !isValidAddress(recipient)) {
@@ -549,6 +567,8 @@ app.post('/api/tx/build-swap', async (req, res) => {
       quoteResponse,
       reference: reference || undefined,
       memo: memo || undefined,
+      jitoTipLamports: jitoTipLamports !== undefined ? Number(jitoTipLamports) : undefined,
+      jitoTipAccount: jitoTipAccount ? String(jitoTipAccount) : undefined,
     });
 
     res.json(built);
@@ -590,6 +610,40 @@ app.post('/api/tx/submit', async (req, res) => {
   }
 });
 
+// 9b. Submit 2–5 signed transactions atomically as a Jito Bundle (all-or-nothing in 1 block)
+app.post('/api/tx/submit-bundle', async (req, res) => {
+  if (!checkRateLimit(`submit-bundle:${clientIp(req)}`, 10, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
+  try {
+    const { cluster: rawCluster, signedTransactionsBase64 } = req.body ?? {};
+    const cluster = parseCluster(rawCluster);
+    if (cluster !== 'mainnet-beta') {
+      res.status(400).json({ error: 'Atomic Jito bundles are supported on Solana Mainnet only.' });
+      return;
+    }
+    if (
+      !Array.isArray(signedTransactionsBase64) ||
+      signedTransactionsBase64.length < 2 ||
+      signedTransactionsBase64.length > 5 ||
+      signedTransactionsBase64.some((s: unknown) => typeof s !== 'string' || s.length < 64)
+    ) {
+      res.status(400).json({ error: 'Provide 2 to 5 base64-encoded signed transactions.' });
+      return;
+    }
+
+    const submitted = await submitJitoBundle(signedTransactionsBase64);
+    res.json({
+      bundleId: submitted.bundleId,
+      signatures: submitted.signatures,
+      signature: submitted.signatures[0],
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed to submit atomic Jito bundle' });
+  }
+});
+
 // 10. Confirm payment on-chain + trigger webhook
 const BASE58_SIG_RE = /^[1-9A-HJ-NP-Za-km-z]{64,96}$/;
 
@@ -599,16 +653,24 @@ app.post('/api/confirm', async (req, res) => {
     return;
   }
   try {
-    const { paymentId, txSignature } = req.body ?? {};
-    if (!paymentId || !txSignature) {
-      res.status(400).json({ error: 'paymentId and txSignature required' });
+    const { paymentId, txSignature, txSignatures } = req.body ?? {};
+    const sigList: string[] = Array.isArray(txSignatures) && txSignatures.length > 0
+      ? Array.from(new Set(txSignatures.map((s: unknown) => String(s ?? '').trim()).filter(Boolean)))
+      : txSignature
+        ? [String(txSignature).trim()]
+        : [];
+
+    if (!paymentId || sigList.length === 0 || sigList.length > 5) {
+      res.status(400).json({ error: 'paymentId and valid txSignature(s) required' });
       return;
     }
-    const cleanSig = String(txSignature).trim();
-    if (!BASE58_SIG_RE.test(cleanSig)) {
-      res.status(400).json({ error: 'Invalid transaction signature format' });
-      return;
+    for (const s of sigList) {
+      if (!BASE58_SIG_RE.test(s)) {
+        res.status(400).json({ error: 'Invalid transaction signature format' });
+        return;
+      }
     }
+    const cleanSig = sigList[0];
 
     const payment = getStoredPayment(String(paymentId));
     if (!payment) {
@@ -624,19 +686,31 @@ app.post('/api/confirm', async (req, res) => {
       return;
     }
 
-    if (isSignatureUsed(cleanSig)) {
-      res.status(400).json({ error: 'This transaction signature has already been used for another payment' });
-      return;
+    for (const s of sigList) {
+      if (isSignatureUsed(s)) {
+        res.status(400).json({ error: 'This transaction signature has already been used for another payment' });
+        return;
+      }
     }
 
-    const verified = await verifySignatureOnChain({
-      cluster: payment.cluster,
-      txSignature: cleanSig,
-      expectedReference: payment.referenceKey,
-      expectedRecipient: payment.merchantAddress,
-      expectedMint: payment.mintAddress || USDC_MINT_BY_CLUSTER[payment.cluster],
-      expectedAmount: payment.totalUsdcAmount,
-    });
+    const verified =
+      sigList.length > 1
+        ? await verifyBundleSignaturesOnChain({
+            cluster: payment.cluster,
+            txSignatures: sigList,
+            expectedReference: payment.referenceKey,
+            expectedRecipient: payment.merchantAddress,
+            expectedMint: payment.mintAddress || USDC_MINT_BY_CLUSTER[payment.cluster],
+            expectedAmount: payment.totalUsdcAmount,
+          })
+        : await verifySignatureOnChain({
+            cluster: payment.cluster,
+            txSignature: cleanSig,
+            expectedReference: payment.referenceKey,
+            expectedRecipient: payment.merchantAddress,
+            expectedMint: payment.mintAddress || USDC_MINT_BY_CLUSTER[payment.cluster],
+            expectedAmount: payment.totalUsdcAmount,
+          });
 
     if (!verified.confirmed) {
       res.status(400).json({ error: verified.error || 'Transaction not confirmed' });

@@ -241,6 +241,9 @@ export async function buildTransferTxOnBackend(
     reference?: string;
     memo?: string;
     skipSenderAtaCheck?: boolean;
+    asVersioned?: boolean;
+    jitoTipLamports?: number;
+    jitoTipAccount?: string;
   },
   overrideUrl?: string
 ): Promise<{
@@ -267,6 +270,8 @@ export async function buildSwapTxOnBackend(
     reference?: string;
     memo?: string;
     skipSenderAtaCheck?: boolean;
+    jitoTipLamports?: number;
+    jitoTipAccount?: string;
   },
   overrideUrl?: string
 ): Promise<{
@@ -300,13 +305,37 @@ export async function submitSignedTxOnBackend(
   }
 }
 
+export async function submitBundleOnBackend(
+  params: {
+    cluster: Cluster;
+    signedTransactionsBase64: string[];
+  },
+  overrideUrl?: string
+): Promise<{ bundleId: string; signatures: string[]; signature: string }> {
+  try {
+    const res = await axios.post(
+      `${resolveApiBaseUrl(overrideUrl)}/api/tx/submit-bundle`,
+      params,
+      { timeout: 45_000 }
+    );
+    return res.data;
+  } catch (err: any) {
+    throw new Error(extractApiError(err, 'Failed to submit atomic Jito bundle'));
+  }
+}
+
 export async function confirmPaymentOnBackend(
   paymentId: string,
   txSignature: string,
-  overrideUrl?: string
+  overrideUrl?: string,
+  txSignatures?: string[]
 ): Promise<{ payment: BackendPaymentRecord }> {
   try {
-    const res = await client(overrideUrl).post('/api/confirm', { paymentId, txSignature });
+    const res = await client(overrideUrl).post('/api/confirm', {
+      paymentId,
+      txSignature,
+      ...(txSignatures && txSignatures.length > 1 ? { txSignatures } : {}),
+    });
     return res.data;
   } catch (err: any) {
     throw new Error(extractApiError(err, 'Failed to confirm payment'));

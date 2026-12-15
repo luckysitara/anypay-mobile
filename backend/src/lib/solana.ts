@@ -11,7 +11,6 @@ import {
 } from '@solana/web3.js';
 import {
   createAssociatedTokenAccountIdempotentInstruction,
-  createAssociatedTokenAccountInstruction,
   createTransferCheckedInstruction,
   getAssociatedTokenAddress,
 } from '@solana/spl-token';
@@ -22,6 +21,7 @@ import {
   type SerializedInstruction,
 } from './jupiter.js';
 import { getOnchainTokensMulti } from './coingecko.js';
+import { isValidJitoTipAccount, MAX_JITO_TIP_LAMPORTS, pickJitoTipAccount } from './jito.js';
 import { TldParser } from '@onsol/tldparser';
 
 export type Cluster = 'devnet' | 'mainnet-beta';
@@ -525,6 +525,8 @@ export async function checkReferenceConfirmed(
   let before: string | undefined;
   const cutoffSec = createdAtMillis ? Math.floor(createdAtMillis / 1000) - 60 : 0;
   let anyFound = false;
+  let totalReceived = 0;
+  const contributingSigs: string[] = [];
 
   for (let page = 0; page < 5; page++) {
     const sigs = await conn.getSignaturesForAddress(
@@ -548,14 +550,23 @@ export async function checkReferenceConfirmed(
       if (!confirmed) continue;
 
       if (expectedRecipient && expectedMint && expectedAmount) {
-        const result = await validateTransferDetails(
-          conn, sig.signature, expectedRecipient, expectedMint, expectedAmount
+        const res = await getVerifiedTransferAmount(
+          conn,
+          sig.signature,
+          expectedRecipient,
+          expectedMint
         );
-        if (result === 'retry') continue;
-        if (result === 'invalid') {
+        if (res.status === 'retry') continue;
+        if (res.status === 'invalid' || res.received <= 0) {
           if (knownInvalid.size < MAX_CACHE_PER_REF) knownInvalid.add(sig.signature);
           continue;
         }
+        totalReceived += res.received;
+        contributingSigs.push(sig.signature);
+        if (totalReceived >= expectedAmount * 0.995) {
+          return { found: true, confirmed: true, signature: contributingSigs[0] };
+        }
+        continue;
       }
 
       return { found: true, confirmed: true, signature: sig.signature };
@@ -569,13 +580,12 @@ export async function checkReferenceConfirmed(
 
 type ValidationResult = 'valid' | 'invalid' | 'retry';
 
-async function validateTransferDetails(
+async function getVerifiedTransferAmount(
   conn: Connection,
   sig: string,
   recipient: string,
-  mint: string,
-  expectedUiAmount: number,
-): Promise<ValidationResult> {
+  mint: string
+): Promise<{ status: 'ok'; received: number } | { status: 'invalid' } | { status: 'retry' }> {
   let tx;
   try {
     tx = await conn.getTransaction(sig, {
@@ -583,10 +593,10 @@ async function validateTransferDetails(
       maxSupportedTransactionVersion: 0,
     });
   } catch {
-    return 'retry';
+    return { status: 'retry' };
   }
-  if (!tx) return 'retry';
-  if (tx.meta?.err) return 'invalid';
+  if (!tx) return { status: 'retry' };
+  if (tx.meta?.err) return { status: 'invalid' };
 
   try {
     const recipientPk = new PublicKey(recipient);
@@ -608,7 +618,7 @@ async function validateTransferDetails(
         break;
       }
     }
-    if (recipientIdx === -1) return 'invalid';
+    if (recipientIdx === -1) return { status: 'invalid' };
 
     const preBal = preBalances.find(
       (b: any) => b.accountIndex === recipientIdx && b.mint === mint
@@ -620,11 +630,47 @@ async function validateTransferDetails(
     const preAmount = Number(preBal?.uiTokenAmount?.uiAmount || 0);
     const postAmount = Number(postBal?.uiTokenAmount?.uiAmount || 0);
     const received = postAmount - preAmount;
+    if (!Number.isFinite(received) || received <= 0) return { status: 'invalid' };
 
-    return received >= expectedUiAmount * 0.995 ? 'valid' : 'invalid';
+    return { status: 'ok', received };
   } catch {
-    return 'retry';
+    return { status: 'retry' };
   }
+}
+
+async function validateTransferDetails(
+  conn: Connection,
+  sig: string,
+  recipient: string,
+  mint: string,
+  expectedUiAmount: number,
+): Promise<ValidationResult> {
+  const res = await getVerifiedTransferAmount(conn, sig, recipient, mint);
+  if (res.status === 'retry') return 'retry';
+  if (res.status === 'invalid') return 'invalid';
+  return res.received >= expectedUiAmount * 0.995 ? 'valid' : 'invalid';
+}
+
+function resolveValidatedJitoTip(
+  cluster: Cluster,
+  jitoTipLamports?: number,
+  jitoTipAccount?: string
+): { tipAccount: PublicKey; lamports: number } | null {
+  if (jitoTipLamports === undefined || jitoTipLamports === null || jitoTipLamports === 0) {
+    return null;
+  }
+  if (cluster !== 'mainnet-beta') {
+    throw new Error('Jito atomic bundles are supported on Solana Mainnet only.');
+  }
+  const lamports = Math.floor(Number(jitoTipLamports));
+  if (!Number.isFinite(lamports) || lamports < 1000 || lamports > MAX_JITO_TIP_LAMPORTS) {
+    throw new Error(`Jito tip must be between 1000 and ${MAX_JITO_TIP_LAMPORTS} lamports.`);
+  }
+  const account = jitoTipAccount ? jitoTipAccount.trim() : pickJitoTipAccount();
+  if (!isValidJitoTipAccount(account)) {
+    throw new Error('Invalid Jito tip account.');
+  }
+  return { tipAccount: new PublicKey(account), lamports };
 }
 
 export async function buildTransferTx(params: {
@@ -637,10 +683,18 @@ export async function buildTransferTx(params: {
   reference?: string;
   memo?: string;
   skipSenderAtaCheck?: boolean;
+  asVersioned?: boolean;
+  jitoTipLamports?: number;
+  jitoTipAccount?: string;
 }) {
   const conn = getConnection(params.cluster);
   const senderPubkey = new PublicKey(params.sender);
   const recipientPubkey = new PublicKey(params.recipient);
+  const jitoTip = resolveValidatedJitoTip(
+    params.cluster,
+    params.jitoTipLamports,
+    params.jitoTipAccount
+  );
 
   let resolvedDecimals = 9;
   if (params.splMint) {
@@ -659,7 +713,7 @@ export async function buildTransferTx(params: {
     throw new Error('Transfer amount is too small.');
   }
 
-  const tx = new Transaction();
+  const instructions: TransactionInstruction[] = [];
   let transferIx: TransactionInstruction;
 
   if (params.splMint) {
@@ -676,8 +730,8 @@ export async function buildTransferTx(params: {
       throw new Error('Sender wallet does not hold an account for this SPL token.');
     }
     if (!recipientAtaInfo) {
-      tx.add(
-        createAssociatedTokenAccountInstruction(
+      instructions.push(
+        createAssociatedTokenAccountIdempotentInstruction(
           senderPubkey,
           recipientAta,
           recipientPubkey,
@@ -703,10 +757,10 @@ export async function buildTransferTx(params: {
     });
   }
 
-  tx.add(transferIx);
+  instructions.push(transferIx);
 
   if (params.memo && params.memo.trim()) {
-    tx.add(
+    instructions.push(
       new TransactionInstruction({
         keys: [{ pubkey: senderPubkey, isSigner: true, isWritable: false }],
         programId: MEMO_PROGRAM_ID,
@@ -715,7 +769,35 @@ export async function buildTransferTx(params: {
     );
   }
 
+  if (jitoTip) {
+    instructions.push(
+      SystemProgram.transfer({
+        fromPubkey: senderPubkey,
+        toPubkey: jitoTip.tipAccount,
+        lamports: jitoTip.lamports,
+      })
+    );
+  }
+
   const latest = await conn.getLatestBlockhash('confirmed');
+
+  if (params.asVersioned) {
+    const msg = new TransactionMessage({
+      payerKey: senderPubkey,
+      recentBlockhash: latest.blockhash,
+      instructions,
+    });
+    const vtx = new VersionedTransaction(msg.compileToV0Message([]));
+    return {
+      transactionBase64: Buffer.from(vtx.serialize()).toString('base64'),
+      isVersioned: true,
+      blockhash: latest.blockhash,
+      lastValidBlockHeight: latest.lastValidBlockHeight,
+    };
+  }
+
+  const tx = new Transaction();
+  for (const ix of instructions) tx.add(ix);
   tx.recentBlockhash = latest.blockhash;
   tx.feePayer = senderPubkey;
 
@@ -751,6 +833,8 @@ export async function buildSwapPaymentTx(params: {
   quoteResponse: JupiterQuoteResponse;
   reference?: string;
   memo?: string;
+  jitoTipLamports?: number;
+  jitoTipAccount?: string;
 }) {
   if (params.cluster !== 'mainnet-beta') {
     throw new Error('Jupiter swap-to-pay is supported on Solana Mainnet only.');
@@ -758,6 +842,11 @@ export async function buildSwapPaymentTx(params: {
 
   const conn = getConnection('mainnet-beta');
   const senderPubkey = new PublicKey(params.sender);
+  const jitoTip = resolveValidatedJitoTip(
+    params.cluster,
+    params.jitoTipLamports,
+    params.jitoTipAccount
+  );
   const isSelfSwap = params.sender.trim() === params.recipient.trim();
 
   let destinationTokenAccount: string | undefined;
@@ -817,6 +906,16 @@ export async function buildSwapPaymentTx(params: {
         keys: [{ pubkey: senderPubkey, isSigner: true, isWritable: false }],
         programId: MEMO_PROGRAM_ID,
         data: Buffer.from(params.memo.trim().slice(0, 128), 'utf-8'),
+      })
+    );
+  }
+
+  if (jitoTip) {
+    instructions.push(
+      SystemProgram.transfer({
+        fromPubkey: senderPubkey,
+        toPubkey: jitoTip.tipAccount,
+        lamports: jitoTip.lamports,
       })
     );
   }
@@ -943,6 +1042,77 @@ export async function verifySignatureOnChain(params: {
             : 'Transfer amount or recipient does not match invoice',
       };
     }
+  }
+
+  return { confirmed: true };
+}
+
+export async function verifyBundleSignaturesOnChain(params: {
+  cluster: Cluster;
+  txSignatures: string[];
+  expectedReference?: string;
+  expectedRecipient: string;
+  expectedMint: string;
+  expectedAmount: number;
+}): Promise<{ confirmed: boolean; error?: string }> {
+  const uniqueSigs = Array.from(new Set(params.txSignatures.map((s) => s.trim()).filter(Boolean)));
+  if (uniqueSigs.length === 0 || uniqueSigs.length > 5) {
+    return { confirmed: false, error: 'Invalid bundle signature list' };
+  }
+
+  const conn = getConnection(params.cluster);
+  const refPk =
+    params.expectedReference && isValidAddress(params.expectedReference)
+      ? new PublicKey(params.expectedReference)
+      : null;
+
+  let totalReceived = 0;
+  for (const sig of uniqueSigs) {
+    const tx = await conn.getTransaction(sig, {
+      commitment: 'confirmed',
+      maxSupportedTransactionVersion: 0,
+    });
+    if (!tx) {
+      return { confirmed: false, error: 'Bundle transaction not found on chain yet' };
+    }
+    if (tx.meta?.err) {
+      return { confirmed: false, error: 'Bundle transaction failed on chain' };
+    }
+    if (refPk) {
+      const keys = tx.transaction.message.getAccountKeys({
+        accountKeysFromLookups: tx.meta?.loadedAddresses,
+      });
+      let matched = false;
+      for (let i = 0; i < keys.length; i++) {
+        if (keys.get(i)?.equals(refPk)) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        return { confirmed: false, error: 'Bundle transaction missing payment reference key' };
+      }
+    }
+
+    const res = await getVerifiedTransferAmount(
+      conn,
+      sig,
+      params.expectedRecipient,
+      params.expectedMint
+    );
+    if (res.status === 'retry') {
+      return { confirmed: false, error: 'Unable to verify bundle transfer right now; please retry' };
+    }
+    if (res.status === 'ok') {
+      totalReceived += res.received;
+    }
+  }
+
+  if (totalReceived < params.expectedAmount * 0.995) {
+    return {
+      confirmed: false,
+      error: 'Combined bundle transfer amount is below expected invoice total',
+    };
   }
 
   return { confirmed: true };

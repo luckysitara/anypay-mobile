@@ -5,6 +5,7 @@ import {
   PublicKey,
   SystemInstruction,
   Transaction,
+  TransactionInstruction,
   VersionedTransaction,
 } from '@solana/web3.js';
 import {
@@ -227,7 +228,131 @@ function verifyKoraTransferTx(
 
 const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 const JUPITER_V6 = 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4';
-const MAX_SOL_OVERHEAD = 15_000_000n; // ~0.015 SOL for fees + rent
+const MAX_SOL_OVERHEAD = 15_000_000n; // ~0.015 SOL for fees + rent + optional Jito tip
+
+/** Official Jito Mainnet Block Engine tip accounts (hardcoded client-side whitelist) */
+const JITO_TIP_ACCOUNTS = new Set([
+  '96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5',
+  'HFqU5x63VTqvQss8hp11i4wVV8bD44PvwucfZ2bU7gRe',
+  'Cw8CFyM9FkoMi7K7Crf6HNQqf4uEMzpKw6QNghXLvLkY',
+  'ADaUMid9yfUytqMBgopwjb2DTLSokTSzL1zt6iGPaS49',
+  'DfXygSm4jCyNCybVYYK6DwvWqjKee8pbDmJGcLWNDXjh',
+  'ADuUkR4vqLUMWXxW9gh6D6L8pMSawimctcNZ5pGwDcEt',
+  'DttWaMuVvTiduZRnguLF7jNxTgiMBZ1hyAumKUiL2KRL',
+  '3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT',
+]);
+const DEFAULT_JITO_TIP_LAMPORTS = 100_000; // 0.0001 SOL (~$0.015)
+const MAX_JITO_TIP_LAMPORTS = 1_000_000n;  // 0.001 SOL hard cap
+
+function readUint64LE(buf: Buffer, offset: number): bigint {
+  const lo = BigInt(buf.readUInt32LE(offset));
+  const hi = BigInt(buf.readUInt32LE(offset + 4));
+  return lo | (hi << 32n);
+}
+
+function isAllowedJitoTipTransfer(
+  data: Buffer,
+  ks: Array<PublicKey | undefined>,
+  sender: PublicKey
+): boolean {
+  if (data.length < 12 || data.readUInt32LE(0) !== 2) return false;
+  if (!ks[0]?.equals(sender) || !ks[1]) return false;
+  if (!JITO_TIP_ACCOUNTS.has(ks[1].toBase58())) return false;
+  const lamports = readUint64LE(data, 4);
+  return lamports >= 1000n && lamports <= MAX_JITO_TIP_LAMPORTS;
+}
+
+function verifyVersionedTransferTx(
+  vtx: VersionedTransaction,
+  sender: PublicKey,
+  recipient: string,
+  mint: string,
+  uiAmount: number,
+  decimals: number,
+  options?: { allowJitoTip?: boolean }
+): void {
+  const keys = vtx.message.staticAccountKeys;
+  if (keys.length === 0 || !keys[0].equals(sender)) {
+    throw new Error('Transfer fee payer does not match connected wallet.');
+  }
+  if (vtx.message.addressTableLookups.length > 0) {
+    throw new Error('Unexpected address lookup table in direct transfer. Refusing to sign.');
+  }
+
+  const recipientPk = new PublicKey(recipient);
+  const mintPk = new PublicKey(mint);
+  const expectedRaw = BigInt(Math.round(uiAmount * 10 ** decimals));
+  let transfers = 0;
+  let ataCreates = 0;
+  let jitoTips = 0;
+
+  for (const cix of vtx.message.compiledInstructions) {
+    const progKey = keys[cix.programIdIndex];
+    if (!progKey) throw new Error('Transfer references missing program key.');
+    const p = progKey.toBase58();
+
+    if (p === 'ComputeBudget111111111111111111111111111111' || MEMO_PROGRAMS.has(p)) continue;
+
+    const ks = cix.accountKeyIndexes.map((i: number) => keys[i]);
+    if (ks.some((k) => !k)) throw new Error('Transfer references missing account keys.');
+
+    if (p === 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL') {
+      if (ataCreates >= 1) throw new Error('Too many ATA creation instructions in transfer.');
+      if (!ks[0]!.equals(sender) || !ks[2]!.equals(recipientPk) || !ks[3]!.equals(mintPk)) {
+        throw new Error('ATA creation has unexpected payer, owner, or mint.');
+      }
+      ataCreates++;
+      continue;
+    }
+
+    if (
+      p === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' ||
+      p === 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
+    ) {
+      const ix = new TransactionInstruction({
+        programId: progKey,
+        keys: cix.accountKeyIndexes.map((idx: number) => ({
+          pubkey: keys[idx],
+          isSigner: vtx.message.isAccountSigner(idx),
+          isWritable: vtx.message.isAccountWritable(idx),
+        })),
+        data: Buffer.from(cix.data),
+      });
+      const decoded = decodeInstruction(ix, progKey);
+      if (decoded.data.instruction !== TokenInstruction.TransferChecked) {
+        throw new Error(`Unexpected token instruction type ${decoded.data.instruction}.`);
+      }
+      const expectedSrc = getAssociatedTokenAddressSync(mintPk, sender, true, progKey);
+      const expectedDst = getAssociatedTokenAddressSync(mintPk, recipientPk, true, progKey);
+      const dkeys = decoded.keys as any;
+      if (
+        !dkeys.source.pubkey.equals(expectedSrc) ||
+        !dkeys.destination.pubkey.equals(expectedDst) ||
+        !dkeys.mint.pubkey.equals(mintPk) ||
+        !dkeys.owner.pubkey.equals(sender) ||
+        (decoded.data as any).amount !== expectedRaw
+      ) {
+        throw new Error('Token transfer does not match confirmed recipient/amount/mint.');
+      }
+      transfers++;
+      continue;
+    }
+
+    if (p === '11111111111111111111111111111111' && options?.allowJitoTip) {
+      const data = Buffer.from(cix.data);
+      if (jitoTips === 0 && isAllowedJitoTipTransfer(data, ks, sender)) {
+        jitoTips++;
+        continue;
+      }
+    }
+
+    throw new Error(`Unexpected program ${p} in transfer. Refusing to sign.`);
+  }
+
+  if (transfers !== 1) {
+    throw new Error(`Expected exactly 1 transfer instruction, found ${transfers}.`);
+  }
+}
 
 const publicConns = [
   new Connection('https://api.mainnet-beta.solana.com', 'confirmed'),
@@ -283,6 +408,7 @@ async function verifySwapTx(
   maxInAmount: bigint,
   minOutAmount: bigint,
   _backendBaseUrl?: string,
+  options?: { allowJitoTip?: boolean },
 ): Promise<void> {
   const keys = tx.message.staticAccountKeys;
   if (keys.length === 0) throw new Error('Swap transaction has no account keys.');
@@ -299,6 +425,7 @@ async function verifySwapTx(
 
   let jupiterSwapCount = 0;
   let ataCreateCount = 0;
+  let jitoTipCount = 0;
 
   const alts = await Promise.all(tx.message.addressTableLookups.map(async (l) => {
     for (const c of publicConns) {
@@ -342,19 +469,33 @@ async function verifySwapTx(
       continue;
     }
 
-    if (isInputSol && (progId === '11111111111111111111111111111111' ||
-                       progId === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')) {
+    if (progId === '11111111111111111111111111111111') {
+      const ks = cix.accountKeyIndexes.map((i: number) => keyAt(i));
+      if (ks.some((k: PublicKey | undefined) => !k)) {
+        throw new Error('System instruction in swap references missing account keys. Refusing to sign.');
+      }
+      const data = Buffer.from(cix.data);
+      if (options?.allowJitoTip && jitoTipCount === 0 && isAllowedJitoTipTransfer(data, ks, sender)) {
+        jitoTipCount++;
+        continue;
+      }
+      if (isInputSol) {
+        const wsolAta = getAssociatedTokenAddressSync(new PublicKey(WSOL_MINT), sender, true);
+        if (data.length >= 4 && data.readUInt32LE(0) === 2 && ks[0]!.equals(sender) && ks[1]!.equals(wsolAta)) {
+          continue;
+        }
+      }
+      throw new Error('Unexpected System instruction in swap. Refusing to sign.');
+    }
+
+    if (isInputSol && progId === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA') {
       const wsolAta = getAssociatedTokenAddressSync(new PublicKey(WSOL_MINT), sender, true);
       const ks = cix.accountKeyIndexes.map((i: number) => keyAt(i));
       if (ks.some((k: PublicKey | undefined) => !k)) throw new Error('wSOL step references missing account keys. Refusing to sign.');
       const data = Buffer.from(cix.data);
-      if (progId === '11111111111111111111111111111111') {
-        if (data.length >= 4 && data.readUInt32LE(0) === 2 && ks[0]!.equals(sender) && ks[1]!.equals(wsolAta)) continue;
-      } else {
-        if (data[0] === 17 && ks[0]?.equals(wsolAta)) continue; // SyncNative
-        if (data[0] === 9 && ks[0]?.equals(wsolAta) && ks[1]?.equals(sender) && ks[2]?.equals(sender)) continue; // CloseAccount back to sender
-      }
-      throw new Error('Unexpected System/Token instruction in SOL swap. Refusing to sign.');
+      if (data[0] === 17 && ks[0]?.equals(wsolAta)) continue; // SyncNative
+      if (data[0] === 9 && ks[0]?.equals(wsolAta) && ks[1]?.equals(sender) && ks[2]?.equals(sender)) continue; // CloseAccount back to sender
+      throw new Error('Unexpected Token instruction in SOL swap. Refusing to sign.');
     }
 
     throw new Error(`Swap contains unexpected program ${progId}. Refusing to sign.`);
@@ -443,6 +584,7 @@ import {
   JupiterQuoteResponse,
   buildSwapTxOnBackend,
   buildTransferTxOnBackend,
+  submitBundleOnBackend,
   submitSignedTxOnBackend,
   estimateKoraFee,
   submitToKora,
@@ -488,6 +630,8 @@ export interface SwapPaymentParams {
 export interface TransferResult {
   success: boolean;
   signature: string;
+  signatures?: string[];
+  bundleId?: string;
   authToken?: string;
   error?: string;
 }
@@ -976,9 +1120,11 @@ export async function signAndSendSwapPayment(
 
 export interface SplitPaymentParams {
   cluster: Cluster;
+  senderBase58: string;
   recipientBase58: string;
   usdcMint: string;
   totalUsdcAmount: number;
+  existingUsdcUsed: number;
   swapLegs: Array<{
     symbol: string;
     quoteResponse: JupiterQuoteResponse;
@@ -991,21 +1137,24 @@ export interface SplitPaymentParams {
 }
 
 /**
- * Multi-Asset Split-Pay (Consolidate-then-Pay):
- * 1) Builds self-swap legs (Token A -> USDC, Token B -> USDC into sender's wallet)
- * 2) Builds 1 clean final USDC transfer (sender -> recipient) with invoice reference/memo
- * 3) Verifies EVERY swap leg independently (verifySwapTx) + final transfer (verifyTransferTx)
- * 4) Signs ALL transactions in ONE single MWA approval popup
- * 5) Broadcasts & confirms swap legs sequentially, then sends the final USDC payment
+ * Atomic Multi-Asset Split-Pay (Direct-to-Merchant + Jito Bundle):
+ * 1) Builds ALL legs BEFORE opening MWA as uniform v0 VersionedTransactions sending
+ *    USDC directly to the recipient (100% funded on-chain before signing — zero wallet simulation errors!).
+ * 2) Independently verifies EVERY leg client-side (verifyVersionedTransferTx / verifySwapTx)
+ *    with strict Jito tip whitelist (<= 0.001 SOL to one of 8 official Jito tip accounts on last leg only).
+ * 3) Opens MWA ONCE for a single fast `wallet.signTransactions([...])` approval popup.
+ * 4) Closes MWA immediately, then submits the signed legs atomically via Jito Block Engine
+ *    (`POST /api/tx/submit-bundle`) so ALL legs execute in the exact same block or NONE do.
  */
 export async function signAndSendSplitPayment(
   params: SplitPaymentParams
 ): Promise<TransferResult> {
   const {
     cluster,
+    senderBase58,
     recipientBase58,
     usdcMint,
-    totalUsdcAmount,
+    existingUsdcUsed,
     swapLegs,
     reference,
     memo,
@@ -1018,14 +1167,19 @@ export async function signAndSendSplitPayment(
     return {
       success: false,
       signature: '',
-      error: 'Multi-asset Split-Pay is supported on Solana Mainnet only.',
+      error: 'Atomic Split-Pay is supported on Solana Mainnet only.',
     };
+  }
+  if (!isValidSolanaAddress(senderBase58)) {
+    return { success: false, signature: '', error: 'Connect your wallet before paying.' };
   }
   if (!isValidSolanaAddress(recipientBase58)) {
     return { success: false, signature: '', error: 'Invalid recipient Solana address.' };
   }
-  if (swapLegs.length === 0) {
-    return { success: false, signature: '', error: 'No swap legs provided for Split-Pay.' };
+  const hasDirectLeg = existingUsdcUsed >= 0.05;
+  const totalLegs = swapLegs.length + (hasDirectLeg ? 1 : 0);
+  if (totalLegs === 0 || totalLegs > 5) {
+    return { success: false, signature: '', error: 'Invalid Split-Pay leg count.' };
   }
 
   const transact = await getMwaTransact();
@@ -1038,141 +1192,199 @@ export async function signAndSendSplitPayment(
   }
 
   try {
-    const result = await transact(async (wallet: any) => {
+    const senderClean = senderBase58.trim();
+    const recipientClean = recipientBase58.trim();
+    const senderPubkey = new PublicKey(senderClean);
+    const isBundle = totalLegs >= 2;
+
+    // PHASE 1: Build ALL Direct-to-Merchant v0 transactions BEFORE opening MWA!
+    onProgress?.(
+      isBundle
+        ? `Building ${totalLegs} atomic payment legs...`
+        : 'Building swap transaction...'
+    );
+
+    const buildPromises: Array<
+      Promise<{
+        kind: 'direct' | 'swap';
+        symbol: string;
+        built: {
+          transactionBase64: string;
+          isVersioned: boolean;
+          blockhash: string;
+          lastValidBlockHeight: number;
+        };
+        quoteResponse?: JupiterQuoteResponse;
+        isLast: boolean;
+      }>
+    > = [];
+
+    let legIdx = 0;
+    if (hasDirectLeg) {
+      const isLast = legIdx === totalLegs - 1;
+      legIdx++;
+      buildPromises.push(
+        buildTransferTxOnBackend(
+          {
+            cluster: 'mainnet-beta',
+            sender: senderClean,
+            recipient: recipientClean,
+            uiAmount: existingUsdcUsed,
+            splMint: usdcMint,
+            decimals: 6,
+            reference,
+            memo,
+            asVersioned: true,
+            jitoTipLamports: isBundle && isLast ? DEFAULT_JITO_TIP_LAMPORTS : undefined,
+          },
+          backendBaseUrl
+        ).then((built) => ({ kind: 'direct' as const, symbol: 'USDC', built, isLast }))
+      );
+    }
+
+    for (const leg of swapLegs) {
+      const isLast = legIdx === totalLegs - 1;
+      legIdx++;
+      buildPromises.push(
+        buildSwapTxOnBackend(
+          {
+            cluster: 'mainnet-beta',
+            sender: senderClean,
+            recipient: recipientClean,
+            outputMint: usdcMint,
+            quoteResponse: leg.quoteResponse,
+            reference,
+            memo,
+            jitoTipLamports: isBundle && isLast ? DEFAULT_JITO_TIP_LAMPORTS : undefined,
+          },
+          backendBaseUrl
+        ).then((built) => ({
+          kind: 'swap' as const,
+          symbol: leg.symbol,
+          built,
+          quoteResponse: leg.quoteResponse,
+          isLast,
+        }))
+      );
+    }
+
+    const builtLegs = await Promise.all(buildPromises);
+
+    // Independently verify EVERY built v0 leg before invoking MWA (sequentially to avoid public RPC 429s)
+    const allVtxs: VersionedTransaction[] = [];
+    for (let i = 0; i < builtLegs.length; i++) {
+      const leg = builtLegs[i];
+      onProgress?.(`Verifying ${leg.symbol} leg (${i + 1}/${totalLegs})...`);
+      const vtx = VersionedTransaction.deserialize(
+        Buffer.from(leg.built.transactionBase64, 'base64')
+      );
+      const allowJitoTip = isBundle && leg.isLast;
+
+      if (leg.kind === 'direct') {
+        verifyVersionedTransferTx(
+          vtx,
+          senderPubkey,
+          recipientClean,
+          usdcMint,
+          existingUsdcUsed,
+          6,
+          { allowJitoTip }
+        );
+      } else {
+        const q = leg.quoteResponse!;
+        const isExactOut = q.swapMode === 'ExactOut';
+        const maxIn = BigInt(isExactOut ? (q.otherAmountThreshold || q.inAmount) : q.inAmount);
+        const minOut = BigInt(isExactOut ? q.outAmount : (q.otherAmountThreshold || q.outAmount));
+        await verifySwapTx(
+          vtx,
+          senderPubkey,
+          recipientClean,
+          q.inputMint,
+          usdcMint,
+          maxIn,
+          minOut,
+          backendBaseUrl,
+          { allowJitoTip }
+        );
+      }
+      allVtxs.push(vtx);
+    }
+
+    // PHASE 2: Fast 1-Signature MWA approval (all legs already verified & 100% funded!)
+    onProgress?.(
+      isBundle
+        ? `Approve ${totalLegs}-leg atomic bundle in wallet...`
+        : 'Approve payment in wallet...'
+    );
+    const mwaResult = (await transact(async (wallet: any) => {
       const auth = await authorizeSession(wallet, cluster, authToken);
       const account = auth.accounts?.[0];
       if (!account?.address) {
         throw new Error('Wallet returned no authorized account.');
       }
-      const senderPubkey = decodeAccountPublicKey(account.address);
-      const senderBase58 = senderPubkey.toBase58();
-
-      onProgress?.(`Building & verifying ${swapLegs.length + 1} transactions...`);
-
-      // 1. Build & independently verify every self-swap leg (into sender's own USDC ATA)
-      const builtSwaps: Array<{
-        symbol: string;
-        vtx: VersionedTransaction;
-        blockhash: string;
-        lastValidBlockHeight: number;
-      }> = [];
-
-      for (let i = 0; i < swapLegs.length; i++) {
-        const leg = swapLegs[i];
-        const built = await buildSwapTxOnBackend(
-          {
-            cluster: 'mainnet-beta',
-            sender: senderBase58,
-            recipient: senderBase58,
-            outputMint: usdcMint,
-            quoteResponse: leg.quoteResponse,
-          },
-          backendBaseUrl
-        );
-        const vtx = VersionedTransaction.deserialize(Buffer.from(built.transactionBase64, 'base64'));
-        const isExactOut = leg.quoteResponse.swapMode === 'ExactOut';
-        const maxIn = BigInt(
-          isExactOut
-            ? (leg.quoteResponse.otherAmountThreshold || leg.quoteResponse.inAmount)
-            : leg.quoteResponse.inAmount
-        );
-        const minOut = BigInt(
-          isExactOut
-            ? leg.quoteResponse.outAmount
-            : (leg.quoteResponse.otherAmountThreshold || leg.quoteResponse.outAmount)
-        );
-        await verifySwapTx(
-          vtx,
-          senderPubkey,
-          senderBase58,
-          leg.quoteResponse.inputMint,
-          usdcMint,
-          maxIn,
-          minOut,
-          backendBaseUrl
-        );
-        builtSwaps.push({
-          symbol: leg.symbol,
-          vtx,
-          blockhash: built.blockhash,
-          lastValidBlockHeight: built.lastValidBlockHeight,
-        });
-      }
-
-      // 2. Build & verify the single clean final USDC transfer to the recipient
-      const builtFinal = await buildTransferTxOnBackend(
-        {
-          cluster: 'mainnet-beta',
-          sender: senderBase58,
-          recipient: recipientBase58.trim(),
-          uiAmount: totalUsdcAmount,
-          splMint: usdcMint,
-          decimals: 6,
-          reference,
-          memo,
-          skipSenderAtaCheck: true,
-        },
-        backendBaseUrl
-      );
-      const finalTx = Transaction.from(Buffer.from(builtFinal.transactionBase64, 'base64'));
-      verifyTransferTx(finalTx, senderPubkey, recipientBase58.trim(), usdcMint, totalUsdcAmount, 6);
-
-      // 3. ONE single MWA signing prompt for all legs + final transfer
-      onProgress?.('Approve Split-Pay in your wallet...');
-      const allUnsigned: Array<VersionedTransaction | Transaction> = [
-        ...builtSwaps.map((s) => s.vtx),
-        finalTx,
-      ];
-      const signedTxs = await wallet.signTransactions({ transactions: allUnsigned });
-      if (!signedTxs || signedTxs.length !== allUnsigned.length) {
-        throw new Error('Wallet did not return all signed Split-Pay transactions.');
-      }
-
-      // 4. Broadcast & confirm each self-swap leg sequentially before sending to recipient
-      const totalSteps = allUnsigned.length;
-      for (let i = 0; i < builtSwaps.length; i++) {
-        const leg = builtSwaps[i];
-        onProgress?.(`Swapping ${leg.symbol} → USDC (${i + 1}/${totalSteps})...`);
-        const signedBase64 = Buffer.from(signedTxs[i].serialize()).toString('base64');
-        await submitSignedTxOnBackend(
-          {
-            cluster: 'mainnet-beta',
-            signedTransactionBase64: signedBase64,
-            blockhash: leg.blockhash,
-            lastValidBlockHeight: leg.lastValidBlockHeight,
-          },
-          backendBaseUrl
+      const authorizedBase58 = decodeAccountPublicKey(account.address).toBase58();
+      if (authorizedBase58 !== senderClean) {
+        throw new Error(
+          'Active wallet account changed. Please reconnect your wallet and try again.'
         );
       }
 
-      // 5. Broadcast & confirm the single clean USDC payment to the seller
-      onProgress?.(`Sending ${totalUsdcAmount.toFixed(2)} USDC (${totalSteps}/${totalSteps})...`);
-      const finalSignedBase64 = Buffer.from(
-        signedTxs[builtSwaps.length].serialize()
-      ).toString('base64');
-      const finalSubmitted = await submitSignedTxOnBackend(
-        {
-          cluster: 'mainnet-beta',
-          signedTransactionBase64: finalSignedBase64,
-          blockhash: builtFinal.blockhash,
-          lastValidBlockHeight: builtFinal.lastValidBlockHeight,
-        },
-        backendBaseUrl
+      const signedTxs = await wallet.signTransactions({ transactions: allVtxs });
+      if (!signedTxs || signedTxs.length !== allVtxs.length) {
+        throw new Error('Wallet did not return all signed transactions.');
+      }
+
+      const signedBase64s = signedTxs.map((tx: VersionedTransaction) =>
+        Buffer.from(tx.serialize()).toString('base64')
       );
 
       return {
-        success: true,
-        signature: finalSubmitted.signature,
+        signedBase64s,
         authToken: auth.auth_token || authToken,
       };
-    });
+    })) as { signedBase64s: string[]; authToken?: string };
 
-    return result as TransferResult;
+    // PHASE 3: Submit atomically AFTER MWA session has cleanly closed!
+    if (mwaResult.signedBase64s.length === 1) {
+      onProgress?.('Confirming on Solana...');
+      const submitted = await submitSignedTxOnBackend(
+        {
+          cluster: 'mainnet-beta',
+          signedTransactionBase64: mwaResult.signedBase64s[0],
+          blockhash: builtLegs[0].built.blockhash,
+          lastValidBlockHeight: builtLegs[0].built.lastValidBlockHeight,
+        },
+        backendBaseUrl
+      );
+      return {
+        success: true,
+        signature: submitted.signature,
+        signatures: [submitted.signature],
+        authToken: mwaResult.authToken,
+      };
+    }
+
+    onProgress?.('Landing atomic Jito bundle in 1 block...');
+    const bundleRes = await submitBundleOnBackend(
+      {
+        cluster: 'mainnet-beta',
+        signedTransactionsBase64: mwaResult.signedBase64s,
+      },
+      backendBaseUrl
+    );
+
+    return {
+      success: true,
+      signature: bundleRes.signature,
+      signatures: bundleRes.signatures,
+      bundleId: bundleRes.bundleId,
+      authToken: mwaResult.authToken,
+    };
   } catch (err: any) {
     return {
       success: false,
       signature: '',
-      error: err?.message ?? 'Split-Pay failed or was rejected.',
+      error: err?.message ?? 'Atomic Split-Pay failed or was rejected.',
     };
   }
 }
