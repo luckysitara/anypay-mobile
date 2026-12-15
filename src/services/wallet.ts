@@ -2,25 +2,34 @@ import { Buffer } from 'buffer';
 import {
   Keypair,
   PublicKey,
+  SystemInstruction,
   Transaction,
   VersionedTransaction,
 } from '@solana/web3.js';
+import {
+  decodeInstruction,
+  TokenInstruction,
+  getAssociatedTokenAddressSync,
+} from '@solana/spl-token';
 import type { Cluster } from '../types';
 
-const ALLOWED_PROGRAMS = new Set([
+const MEMO_PROGRAMS = new Set([
+  'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+  'Memo1UhkJBfCR6MNtkngjdsGEsvbR3GWKV9XN67UD5i',
+]);
+
+const TRANSFER_PROGRAMS = new Set([
   '11111111111111111111111111111111',           // System
   'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', // Token
   'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb', // Token-2022
   'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL', // ATA
-  'ComputeBudget111111111111111111111111111111',  // ComputeBudget
-  'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr', // Memo v2
-  'Memo1UhkJBfCR6MNtkngjdsGEsvbR3GWKV9XN67UD5i', // Memo v1
+  'ComputeBudget111111111111111111111111111111',
+  ...MEMO_PROGRAMS,
+]);
+
+const SWAP_PROGRAMS = new Set([
+  ...TRANSFER_PROGRAMS,
   'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4', // Jupiter v6
-  'JUP4Fb2cqiRUcaTHdrPC8h2gNsA2ETXiPDD33WcGuJB', // Jupiter v4
-  'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc', // Whirlpool (Jupiter route)
-  '675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8', // Raydium AMM
-  'CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK', // Raydium CLMM
-  'srmqPvymJeFKQ4zGQed1GFppgkRHL9kaELCbyksJtPX', // Serum/OpenBook
 ]);
 
 function verifyTransferTx(
@@ -28,19 +37,127 @@ function verifyTransferTx(
   sender: PublicKey,
   recipient: string,
   mint: string | undefined,
-  expectedAmount: number,
-  expectedDecimals: number
+  uiAmount: number,
+  decimals: number
 ): void {
   if (!tx.feePayer || !tx.feePayer.equals(sender)) {
-    throw new Error('Transfer transaction fee payer does not match connected wallet.');
+    throw new Error('Transfer fee payer does not match connected wallet.');
   }
 
+  const recipientPk = new PublicKey(recipient);
+  const expectedRaw = BigInt(Math.round(uiAmount * 10 ** decimals));
+  let transfers = 0;
+
   for (const ix of tx.instructions) {
-    const progId = ix.programId.toBase58();
-    if (!ALLOWED_PROGRAMS.has(progId)) {
-      throw new Error(`Transfer contains unknown program ${progId}. Refusing to sign.`);
+    const p = ix.programId.toBase58();
+
+    if (p === 'ComputeBudget111111111111111111111111111111' || MEMO_PROGRAMS.has(p)) continue;
+
+    if (p === 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL') {
+      if (!ix.keys[2]?.pubkey.equals(recipientPk)) {
+        throw new Error('ATA creation for unexpected owner.');
+      }
+      continue;
     }
+
+    if (mint && (p === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' || p === 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb')) {
+      const decoded = decodeInstruction(ix);
+      if (decoded.data.instruction !== TokenInstruction.TransferChecked) {
+        throw new Error(`Unexpected token instruction type ${decoded.data.instruction}.`);
+      }
+      const mintPk = new PublicKey(mint);
+      const expectedSrc = getAssociatedTokenAddressSync(mintPk, sender, true);
+      const expectedDst = getAssociatedTokenAddressSync(mintPk, recipientPk, true);
+      const srcOk = decoded.keys.source.pubkey.equals(expectedSrc);
+      const dstOk = decoded.keys.destination.pubkey.equals(expectedDst);
+      const mintOk = decoded.keys.mint.pubkey.equals(mintPk);
+      const amtOk = (decoded.data as any).amount === expectedRaw;
+      if (!srcOk || !dstOk || !mintOk || !amtOk) {
+        throw new Error('Token transfer does not match confirmed recipient/amount/mint.');
+      }
+      transfers++;
+      continue;
+    }
+
+    if (!mint && p === '11111111111111111111111111111111') {
+      const t = SystemInstruction.decodeTransfer(ix);
+      if (!t.toPubkey.equals(recipientPk) || BigInt(t.lamports.toString()) !== expectedRaw) {
+        throw new Error('SOL transfer does not match confirmed recipient/amount.');
+      }
+      transfers++;
+      continue;
+    }
+
+    throw new Error(`Unexpected program ${p} in transfer. Refusing to sign.`);
   }
+
+  if (transfers !== 1) {
+    throw new Error(`Expected exactly 1 transfer instruction, found ${transfers}.`);
+  }
+}
+
+function verifyKoraTransferTx(
+  tx: Transaction,
+  sender: PublicKey,
+  recipient: string,
+  mint: string | undefined,
+  uiAmount: number,
+  decimals: number,
+  koraFeePayer: PublicKey,
+  koraPaymentAddr: PublicKey,
+  maxFeeBaseUnits: bigint
+): void {
+  if (!tx.feePayer || !tx.feePayer.equals(koraFeePayer)) {
+    throw new Error('Kora transfer fee payer mismatch.');
+  }
+
+  const recipientPk = new PublicKey(recipient);
+  const expectedRaw = BigInt(Math.round(uiAmount * 10 ** decimals));
+  let mainTransfers = 0;
+  let feeTransfers = 0;
+
+  for (const ix of tx.instructions) {
+    const p = ix.programId.toBase58();
+    if (p === 'ComputeBudget111111111111111111111111111111' || MEMO_PROGRAMS.has(p)) continue;
+
+    if (p === 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL') continue;
+
+    if (p === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' || p === 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb') {
+      const decoded = decodeInstruction(ix);
+      const ixType = decoded.data.instruction;
+      if (ixType === TokenInstruction.Transfer) {
+        if (decoded.keys.destination.pubkey.equals(koraPaymentAddr) ||
+            (decoded.keys.destination.pubkey.toBase58() !== koraPaymentAddr.toBase58() &&
+             ix.keys.some(k => k.pubkey.equals(koraPaymentAddr)))) {
+          const amt = BigInt((decoded.data as any).amount?.toString() ?? '0');
+          if (amt > maxFeeBaseUnits) {
+            throw new Error('Kora fee exceeds estimate.');
+          }
+          feeTransfers++;
+          continue;
+        }
+      }
+      if (ixType !== TokenInstruction.TransferChecked && ixType !== TokenInstruction.Transfer) {
+        throw new Error(`Unexpected token instruction type ${ixType} in Kora transfer.`);
+      }
+      mainTransfers++;
+      continue;
+    }
+
+    if (!mint && p === '11111111111111111111111111111111') {
+      const t = SystemInstruction.decodeTransfer(ix);
+      if (!t.toPubkey.equals(recipientPk) || BigInt(t.lamports.toString()) !== expectedRaw) {
+        throw new Error('SOL transfer mismatch in Kora flow.');
+      }
+      mainTransfers++;
+      continue;
+    }
+
+    throw new Error(`Unexpected program ${p} in Kora transfer. Refusing to sign.`);
+  }
+
+  if (mainTransfers !== 1) throw new Error(`Expected 1 main transfer, found ${mainTransfers}.`);
+  if (feeTransfers !== 1) throw new Error(`Expected 1 Kora fee transfer, found ${feeTransfers}.`);
 }
 
 function verifySwapTx(
@@ -55,12 +172,11 @@ function verifySwapTx(
     );
   }
 
-  const compiledIxs = tx.message.compiledInstructions;
-  for (const cix of compiledIxs) {
+  for (const cix of tx.message.compiledInstructions) {
     const progKey = keys[cix.programIdIndex];
-    if (!progKey) continue;
+    if (!progKey) throw new Error('Transaction references missing program key.');
     const progId = progKey.toBase58();
-    if (!ALLOWED_PROGRAMS.has(progId)) {
+    if (!SWAP_PROGRAMS.has(progId)) {
       throw new Error(`Swap contains unknown program ${progId}. Refusing to sign.`);
     }
   }
@@ -452,6 +568,11 @@ export async function signAndSendKoraTransfer(
       tx.feePayer = new PublicKey(feeEstimate.signerPubkey);
       tx.recentBlockhash = built.blockhash;
 
+      verifyKoraTransferTx(
+        tx, senderPubkey, recipientBase58, splMint, uiAmount, decimals ?? 9,
+        new PublicKey(feeEstimate.signerPubkey), paymentAta, feeBaseUnits
+      );
+
       // Step 4: User signs via MWA
       const signedTransactions = await wallet.signTransactions({
         transactions: [tx],
@@ -582,4 +703,41 @@ export async function signAndSendSwapPayment(
 export function shortenAddress(address: string, chars = 4): string {
   if (!address || address.length <= chars * 2 + 2) return address;
   return `${address.slice(0, chars)}...${address.slice(-chars)}`;
+}
+
+export async function signAlertAction(
+  action: 'delete' | 'dismiss',
+  alertId: string,
+  authToken?: string
+): Promise<{ signatureBase64: string; walletBase58: string }> {
+  const transact = await getMwaTransact();
+  if (!transact) throw new Error('Wallet adapter unavailable.');
+
+  const result = await transact(async (wallet: any) => {
+    const auth = await authorizeSession(wallet, 'mainnet-beta', authToken);
+    const account = auth.accounts?.[0];
+    if (!account?.address) throw new Error('No authorized account.');
+
+    const pubkey = decodeAccountPublicKey(account.address);
+    const message = `anypay:${action}:${alertId}`;
+    const msgBytes = new TextEncoder().encode(message);
+    const msgBase64 = Buffer.from(msgBytes).toString('base64');
+    const addrBase64 = account.address; // already base64 from MWA
+
+    const signed = await wallet.signMessages({
+      addresses: [addrBase64],
+      payloads: [msgBase64],
+    });
+
+    const sigBytes = Buffer.from(signed.signed_payloads[0], 'base64');
+    // MWA returns message+signature concatenated (64-byte sig appended)
+    // The signature is the last 64 bytes
+    const sig = sigBytes.slice(sigBytes.length - 64);
+    return {
+      signatureBase64: sig.toString('base64'),
+      walletBase58: pubkey.toBase58(),
+    };
+  });
+
+  return result as { signatureBase64: string; walletBase58: string };
 }

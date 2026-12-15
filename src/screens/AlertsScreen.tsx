@@ -36,6 +36,7 @@ import {
   dismissAlertOnBackend,
 } from '../services/api';
 import { registerForPushNotifications, sendLocalAlertNotification } from '../services/notifications';
+import { signAlertAction } from '../services/wallet';
 import type { PriceAlert, AlertType, TokenSearchResult } from '../types';
 
 const ALERT_TYPE_OPTIONS: { value: AlertType; label: string; icon: 'up' | 'down'; hint: string; unit: string }[] = [
@@ -195,8 +196,13 @@ export function AlertsScreen() {
         text: 'Delete',
         style: 'destructive',
         onPress: async () => {
-          await deleteAlertOnBackend(alertId, walletSession.publicKeyBase58!, settings.backendBaseUrl);
-          setAlerts((prev) => prev.filter((a) => a.id !== alertId));
+          try {
+            const { signatureBase64, walletBase58 } = await signAlertAction('delete', alertId);
+            await deleteAlertOnBackend(alertId, walletBase58, signatureBase64, settings.backendBaseUrl);
+            setAlerts((prev) => prev.filter((a) => a.id !== alertId));
+          } catch (e: any) {
+            Alert.alert('Error', e?.message || 'Failed to delete alert');
+          }
         },
       },
     ]);
@@ -204,10 +210,15 @@ export function AlertsScreen() {
 
   const handleDismissAlert = async (alert: PriceAlert) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    await dismissAlertOnBackend(alert.id, walletSession.publicKeyBase58!, settings.backendBaseUrl);
-    setAlerts((prev) =>
-      prev.map((a) => (a.id === alert.id ? { ...a, status: 'dismissed' } : a))
-    );
+    try {
+      const { signatureBase64, walletBase58 } = await signAlertAction('dismiss', alert.id);
+      await dismissAlertOnBackend(alert.id, walletBase58, signatureBase64, settings.backendBaseUrl);
+      setAlerts((prev) =>
+        prev.map((a) => (a.id === alert.id ? { ...a, status: 'dismissed' } : a))
+      );
+    } catch (e: any) {
+      Alert.alert('Error', e?.message || 'Failed to dismiss alert');
+    }
   };
 
   const activeAlerts = useMemo(() => alerts.filter((a) => a.status === 'active'), [alerts]);

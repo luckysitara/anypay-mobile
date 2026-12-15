@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { createPublicKey, verify as cryptoVerify } from 'crypto';
 import express from 'express';
 import cors from 'cors';
 import {
@@ -73,6 +74,28 @@ const CURRENCY_SYMBOLS: Record<string, string> = {
 
 function clientIp(req: express.Request): string {
   return req.ip || req.socket.remoteAddress || 'local';
+}
+
+function verifyWalletSignature(wallet: string, message: string, signatureBase64: string): boolean {
+  try {
+    const walletBytes = Buffer.from(
+      // base58 decode the wallet address
+      require('bs58').default?.decode?.(wallet) ?? require('bs58').decode(wallet)
+    );
+    const key = createPublicKey({
+      key: Buffer.concat([
+        Buffer.from('302a300506032b6570032100', 'hex'), // Ed25519 DER prefix
+        walletBytes,
+      ]),
+      format: 'der',
+      type: 'spki',
+    });
+    const sig = Buffer.from(signatureBase64, 'base64');
+    const msg = Buffer.from(message, 'utf-8');
+    return cryptoVerify(null, msg, key, sig);
+  } catch {
+    return false;
+  }
 }
 
 // 1. Health check (RPC slot + latency + API config flags — never exposes secrets!)
@@ -740,8 +763,14 @@ app.get('/api/alerts', (req, res) => {
 
 app.delete('/api/alerts/:id', (req, res) => {
   const wallet = String(req.query.wallet || req.body?.wallet || '').trim();
-  if (!wallet) {
-    res.status(400).json({ error: 'wallet parameter required' });
+  const signature = String(req.query.signature || req.body?.signature || '').trim();
+  if (!wallet || !signature) {
+    res.status(400).json({ error: 'wallet and signature parameters required' });
+    return;
+  }
+  const expectedMsg = `anypay:delete:${req.params.id}`;
+  if (!verifyWalletSignature(wallet, expectedMsg, signature)) {
+    res.status(401).json({ error: 'Invalid wallet signature' });
     return;
   }
   const deleted = deleteAlert(req.params.id, wallet);
@@ -754,8 +783,14 @@ app.delete('/api/alerts/:id', (req, res) => {
 
 app.post('/api/alerts/:id/dismiss', (req, res) => {
   const wallet = String(req.query.wallet || req.body?.wallet || '').trim();
-  if (!wallet) {
-    res.status(400).json({ error: 'wallet parameter required' });
+  const signature = String(req.query.signature || req.body?.signature || '').trim();
+  if (!wallet || !signature) {
+    res.status(400).json({ error: 'wallet and signature parameters required' });
+    return;
+  }
+  const expectedMsg = `anypay:dismiss:${req.params.id}`;
+  if (!verifyWalletSignature(wallet, expectedMsg, signature)) {
+    res.status(401).json({ error: 'Invalid wallet signature' });
     return;
   }
   const alert = dismissAlert(req.params.id, wallet);
