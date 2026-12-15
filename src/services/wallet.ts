@@ -195,6 +195,30 @@ const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 const JUPITER_V6 = 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4';
 const MAX_SOL_OVERHEAD = 15_000_000n; // ~0.015 SOL for fees + rent
 
+const publicConn = new Connection('https://api.mainnet-beta.solana.com', 'confirmed');
+
+async function simulateIndependent(tx: VersionedTransaction, addrs: string[]) {
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = await publicConn.simulateTransaction(tx, {
+        sigVerify: false,
+        accounts: { addresses: addrs, encoding: 'jsonParsed' as any },
+      });
+      return { err: r.value.err, accounts: r.value.accounts ?? [] };
+    } catch (e: any) {
+      if (!/429|Too Many/i.test(e?.message ?? '')) throw e;
+      await new Promise((resolve) => setTimeout(resolve, 800 * (i + 1)));
+    }
+  }
+  throw new Error('Solana RPC is busy. Please try again in a moment.');
+}
+
+async function mintProgram(mint: string): Promise<PublicKey> {
+  const info = await publicConn.getAccountInfo(new PublicKey(mint), 'confirmed');
+  if (!info) throw new Error('Mint not found.');
+  return info.owner;
+}
+
 const SWAP_IX_PROGRAMS = new Set([
   'ComputeBudget111111111111111111111111111111',
   'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
@@ -251,14 +275,10 @@ async function verifySwapTx(
   const outputMintPk = new PublicKey(outputMint);
   const recipientPk = new PublicKey(recipientBase58);
 
-  // Resolve token program for each mint (handles Token-2022)
-  const [inputProg, outputProg] = await Promise.all([
-    isInputSol ? Promise.resolve('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA') : getMintOwner(inputMint, backendBaseUrl),
-    getMintOwner(outputMint, backendBaseUrl),
+  const [inputProgId, outputProgId] = await Promise.all([
+    isInputSol ? Promise.resolve(new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')) : mintProgram(inputMint),
+    mintProgram(outputMint),
   ]);
-
-  const inputProgId = new PublicKey(inputProg);
-  const outputProgId = new PublicKey(outputProg);
 
   const senderInputAta = getAssociatedTokenAddressSync(inputMintPk, sender, true, inputProgId);
   const recipientOutputAta = getAssociatedTokenAddressSync(outputMintPk, recipientPk, true, outputProgId);
@@ -270,12 +290,10 @@ async function verifySwapTx(
 
   let simResult;
   try {
-    simResult = await simulateSwapOnBackend(txBase64, watchAddrs, backendBaseUrl);
+    simResult = await simulateIndependent(tx, watchAddrs);
   } catch (e: any) {
-    if (e?.message?.includes('429') || e?.message?.includes('Rate limit')) {
-      throw new Error('Server is busy. Please try again in a moment.');
-    }
-    throw e;
+    if (!/busy/i.test(e?.message ?? '')) throw e;
+    simResult = await simulateSwapOnBackend(txBase64, watchAddrs, backendBaseUrl);
   }
 
   if (simResult.err) {
@@ -287,14 +305,12 @@ async function verifySwapTx(
     throw new Error('Swap simulation returned no account data.');
   }
 
-  const conn = new Connection('https://api.mainnet-beta.solana.com', 'confirmed');
-
   if (isInputSol) {
     const solAcct = simAccounts[2];
     if (!solAcct) throw new Error('Simulation did not return sender SOL account.');
 
     const solPostBal = BigInt(solAcct.lamports);
-    const solPreBal = BigInt(await conn.getBalance(sender, 'confirmed'));
+    const solPreBal = BigInt(await publicConn.getBalance(sender, 'confirmed'));
     const solSpent = solPreBal - solPostBal;
     if (solSpent > maxInAmount + MAX_SOL_OVERHEAD) {
       throw new Error(
@@ -309,7 +325,7 @@ async function verifySwapTx(
     const senderPostBal = BigInt(
       (senderAcct.data as any)?.parsed?.info?.tokenAmount?.amount ?? ''
     );
-    const senderPreInfo = await conn.getTokenAccountBalance(senderInputAta, 'confirmed')
+    const senderPreInfo = await publicConn.getTokenAccountBalance(senderInputAta, 'confirmed')
       .catch(() => null);
     if (!senderPreInfo) throw new Error('Could not read sender token balance.');
     const senderPreBal = BigInt(senderPreInfo.value.amount);
@@ -328,7 +344,7 @@ async function verifySwapTx(
   const recipientPostBal = BigInt(
     (recipientAcct.data as any)?.parsed?.info?.tokenAmount?.amount ?? ''
   );
-  const recipientPreInfo = await conn.getTokenAccountBalance(recipientOutputAta, 'confirmed')
+  const recipientPreInfo = await publicConn.getTokenAccountBalance(recipientOutputAta, 'confirmed')
     .catch(() => null);
   const recipientPreBal = BigInt(recipientPreInfo?.value?.amount ?? '0');
   const received = recipientPostBal - recipientPreBal;
@@ -347,7 +363,6 @@ import {
   estimateKoraFee,
   submitToKora,
   simulateSwapOnBackend,
-  getMintOwner,
 } from './api';
 
 const APP_IDENTITY = {

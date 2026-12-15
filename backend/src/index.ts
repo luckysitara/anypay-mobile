@@ -1051,12 +1051,27 @@ app.post('/api/simulate-swap', async (req, res) => {
 });
 
 // Mint info endpoint — returns which program owns a mint (Token vs Token-2022)
+const mintOwnerCache = new Map<string, string>();
+
 app.get('/api/mint-info', async (req, res) => {
+  const ip = clientIp(req);
+  if (!checkRateLimit(`mint-info:${ip}`, 30, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
+
   const mint = String(req.query.mint || '').trim();
   if (!mint) {
     res.status(400).json({ error: 'mint query parameter required' });
     return;
   }
+
+  const cached = mintOwnerCache.get(mint);
+  if (cached) {
+    res.json({ owner: cached });
+    return;
+  }
+
   try {
     const { getConnection } = await import('./lib/solana.js');
     const conn = getConnection('mainnet-beta');
@@ -1065,7 +1080,9 @@ app.get('/api/mint-info', async (req, res) => {
       res.status(404).json({ error: 'Mint not found' });
       return;
     }
-    res.json({ owner: info.owner.toBase58() });
+    const owner = info.owner.toBase58();
+    mintOwnerCache.set(mint, owner);
+    res.json({ owner });
   } catch (err: any) {
     res.status(502).json({ error: err?.message || 'Failed to fetch mint info' });
   }
