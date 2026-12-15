@@ -4,14 +4,19 @@ import net from 'node:net';
 import type { StoredPayment } from './payments.js';
 
 function isPrivateIpv4(parts: number[]): boolean {
-  if (parts[0] === 127) return true;
-  if (parts[0] === 10) return true;
-  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-  if (parts[0] === 192 && parts[1] === 168) return true;
-  if (parts[0] === 169 && parts[1] === 254) return true;
-  if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
-  if (parts[0] === 0) return true;
-  if (parts[0] === 255 && parts[1] === 255 && parts[2] === 255 && parts[3] === 255) return true;
+  if (parts[0] === 0) return true;                                       // 0.0.0.0/8
+  if (parts[0] === 10) return true;                                      // 10.0.0.0/8
+  if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true; // 100.64.0.0/10 CGNAT
+  if (parts[0] === 127) return true;                                     // 127.0.0.0/8 loopback
+  if (parts[0] === 169 && parts[1] === 254) return true;                 // 169.254.0.0/16 link-local / IMDS
+  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true; // 172.16.0.0/12
+  if (parts[0] === 192 && parts[1] === 0 && parts[2] === 0) return true; // 192.0.0.0/24 IETF
+  if (parts[0] === 192 && parts[1] === 0 && parts[2] === 2) return true; // 192.0.2.0/24 TEST-NET-1
+  if (parts[0] === 192 && parts[1] === 168) return true;                 // 192.168.0.0/16
+  if (parts[0] === 198 && (parts[1] === 18 || parts[1] === 19)) return true; // 198.18.0.0/15 benchmarking
+  if (parts[0] === 198 && parts[1] === 51 && parts[2] === 100) return true;  // 198.51.100.0/24 TEST-NET-2
+  if (parts[0] === 203 && parts[1] === 0 && parts[2] === 113) return true;   // 203.0.113.0/24 TEST-NET-3
+  if (parts[0] >= 224) return true;                                      // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved + broadcast
   return false;
 }
 
@@ -66,12 +71,22 @@ function isPrivateIp(ip: string): boolean {
   return true;
 }
 
-async function isUnsafeUrl(raw: string): Promise<boolean> {
+export async function isUnsafeUrl(raw: string): Promise<boolean> {
   try {
+    if (!raw || raw.length > 512) return true;
     const u = new URL(raw);
     if (u.protocol !== 'https:') return true;
+    if (u.username || u.password) return true;
     const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-    if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return true;
+    if (
+      !host ||
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal')
+    ) {
+      return true;
+    }
 
     // Resolve DNS and check all resulting IPs
     let addresses: string[];
@@ -129,7 +144,15 @@ export async function sendMerchantWebhook(payment: StoredPayment): Promise<boole
 
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const res = await fetch(url, { method: 'POST', headers, body: payload, redirect: 'manual' });
+      // Re-validate DNS before each attempt to narrow DNS-rebinding windows
+      if (await isUnsafeUrl(url)) return false;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: payload,
+        redirect: 'error',
+        signal: AbortSignal.timeout(8_000),
+      });
       if (res.ok) return true;
     } catch {
       // Retry with backoff

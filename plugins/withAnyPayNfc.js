@@ -10,7 +10,7 @@ const {
 const AID_XML = `<?xml version="1.0" encoding="utf-8"?>
 <host-apdu-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/anypay_nfc_service_desc"
-    android:requireDeviceUnlock="false">
+    android:requireDeviceUnlock="true">
     <aid-group android:description="@string/anypay_nfc_aid_desc" android:category="other">
         <aid-filter android:name="D2760000850101" />
     </aid-group>
@@ -188,8 +188,8 @@ class AnyPayNfcModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun startBroadcasting(uri: String, promise: Promise) {
         val clean = uri.trim()
-        if (clean.isEmpty()) {
-            promise.reject("INVALID_URI", "URI cannot be empty")
+        if (clean.isEmpty() || !clean.startsWith("solana:", ignoreCase = true) || clean.length > 2000) {
+            promise.reject("INVALID_URI", "URI must be a valid solana: payment link under 2000 characters")
             return
         }
         AnyPayNfcHceService.activePayloadUri = clean

@@ -122,6 +122,11 @@ export function isSignatureUsed(txSignature: string): boolean {
   return !!getByTxSigStmt.get(txSignature);
 }
 
+export function toPublicPayment(payment: StoredPayment): Omit<StoredPayment, 'webhookUrl'> {
+  const { webhookUrl: _webhookUrl, ...rest } = payment;
+  return rest;
+}
+
 export function getPaymentCounts() {
   const total = (countAllStmt.get() as any).total;
   const pending = (countPendingStmt.get() as any).cnt;

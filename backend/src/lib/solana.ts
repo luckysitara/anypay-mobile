@@ -495,6 +495,7 @@ export async function getWalletActivity(address: string, cluster: Cluster, limit
 
 const invalidSigCache = new Map<string, Set<string>>();
 const MAX_CACHE_PER_REF = 200;
+const MAX_INVALID_SIG_REFS = 1000;
 
 export function clearSigCache(referenceKey: string) {
   invalidSigCache.delete(referenceKey);
@@ -511,7 +512,13 @@ export async function checkReferenceConfirmed(
 ) {
   const conn = getConnection(cluster);
   const refPk = new PublicKey(referenceKey);
-  if (!invalidSigCache.has(referenceKey)) invalidSigCache.set(referenceKey, new Set());
+  if (!invalidSigCache.has(referenceKey)) {
+    if (invalidSigCache.size >= MAX_INVALID_SIG_REFS) {
+      const oldest = invalidSigCache.keys().next().value;
+      if (oldest) invalidSigCache.delete(oldest);
+    }
+    invalidSigCache.set(referenceKey, new Set());
+  }
   const knownInvalid = invalidSigCache.get(referenceKey)!;
 
   let before: string | undefined;
@@ -589,7 +596,9 @@ async function validateTransferDetails(
     const postBalances = tx.meta?.postTokenBalances || [];
 
     const recipientAtaStr = recipientAta.toBase58();
-    const keys = tx.transaction.message.getAccountKeys();
+    const keys = tx.transaction.message.getAccountKeys({
+      accountKeysFromLookups: tx.meta?.loadedAddresses,
+    });
 
     let recipientIdx = -1;
     for (let i = 0; i < keys.length; i++) {
@@ -896,7 +905,9 @@ export async function verifySignatureOnChain(params: {
 
   if (params.expectedReference && isValidAddress(params.expectedReference)) {
     const refPk = new PublicKey(params.expectedReference);
-    const keys = tx.transaction.message.getAccountKeys();
+    const keys = tx.transaction.message.getAccountKeys({
+      accountKeysFromLookups: tx.meta?.loadedAddresses,
+    });
     let matched = false;
     for (let i = 0; i < keys.length; i++) {
       if (keys.get(i)?.equals(refPk)) {
@@ -910,12 +921,18 @@ export async function verifySignatureOnChain(params: {
   }
 
   if (params.expectedRecipient && params.expectedMint && params.expectedAmount) {
-    const valid = await validateTransferDetails(
+    const result = await validateTransferDetails(
       conn, params.txSignature, params.expectedRecipient,
       params.expectedMint, params.expectedAmount,
     );
-    if (!valid) {
-      return { confirmed: false, error: 'Transfer amount or recipient does not match invoice' };
+    if (result !== 'valid') {
+      return {
+        confirmed: false,
+        error:
+          result === 'retry'
+            ? 'Unable to verify transfer details right now; please retry'
+            : 'Transfer amount or recipient does not match invoice',
+      };
     }
   }
 

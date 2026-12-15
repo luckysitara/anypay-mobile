@@ -49,6 +49,15 @@ let cachedAt = 0;
 
 const contractPriceCache = new Map<string, { data: ContractPriceData; at: number }>();
 const CONTRACT_CACHE_TTL = 60_000;
+const MAX_CACHE_ENTRIES = 2_000;
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, maxSize = MAX_CACHE_ENTRIES) {
+  if (!map.has(key) && map.size >= maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
 
 export function getConfig() {
   const apiKey = (process.env.COINGECKO_API_KEY || '').trim();
@@ -174,7 +183,7 @@ export async function getTokenPricesByContract(
           usdPrice: typeof data.usd === 'number' ? data.usd : 0,
           change24hPct: typeof data.usd_24h_change === 'number' ? data.usd_24h_change : 0,
         };
-        contractPriceCache.set(mint, { data: entry, at: now });
+        setBounded(contractPriceCache, mint, { data: entry, at: now });
         result[mint] = entry;
       }
     } catch {
@@ -194,7 +203,7 @@ export async function getTokenPricesByContract(
             usdPrice: oc.usdPrice,
             change24hPct: oc.change24hPct,
           };
-          contractPriceCache.set(mint, { data: entry, at: now });
+          setBounded(contractPriceCache, mint, { data: entry, at: now });
           result[mint] = entry;
         }
       }
@@ -447,7 +456,7 @@ export async function getOnchainTokenAnalytics(
   const infoAttrs = (infoRes as any)?.data?.attributes;
 
   if (!tokenAttrs && !infoAttrs) {
-    onchainAnalyticsCache.set(mint, { data: null, at: Date.now() });
+    setBounded(onchainAnalyticsCache, mint, { data: null, at: Date.now() });
     return null;
   }
 
@@ -574,7 +583,7 @@ export async function getOnchainTokenAnalytics(
     recentTrades,
   };
 
-  onchainAnalyticsCache.set(mint, { data, at: Date.now() });
+  setBounded(onchainAnalyticsCache, mint, { data, at: Date.now() });
   return data;
 }
 
@@ -640,7 +649,7 @@ export async function getOnchainWalletPnl(
       tokenStats,
     };
 
-    walletPnlCache.set(walletAddress, { data: result, at: Date.now() });
+    setBounded(walletPnlCache, walletAddress, { data: result, at: Date.now() });
     return result;
   } catch {
     return null;
@@ -694,7 +703,7 @@ export async function getOnchainWalletTrades(
         };
       });
 
-    walletTradesCache.set(walletAddress, { data: trades, at: Date.now() });
+    setBounded(walletTradesCache, walletAddress, { data: trades, at: Date.now() });
     return trades;
   } catch {
     return [];

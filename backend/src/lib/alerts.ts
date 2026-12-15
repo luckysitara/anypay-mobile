@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import db from './db.js';
 import {
   getConfig,
@@ -15,6 +16,18 @@ export type AlertType =
   | 'mcap_below'
   | 'liquidity_below'
   | 'top_holder_above';
+
+export const VALID_ALERT_TYPES = new Set<AlertType>([
+  'price_above',
+  'price_below',
+  'pct_change_up',
+  'pct_change_down',
+  'volume_above',
+  'mcap_above',
+  'mcap_below',
+  'liquidity_below',
+  'top_holder_above',
+]);
 export type AlertStatus = 'active' | 'triggered' | 'dismissed';
 
 export interface PriceAlert {
@@ -97,7 +110,7 @@ export function createAlert(params: {
   threshold: number;
   expoPushToken: string;
 }): PriceAlert {
-  const id = `alert_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const id = `alert_${crypto.randomBytes(10).toString('hex')}`;
   const alert: PriceAlert = {
     id,
     walletAddress: params.walletAddress,
@@ -169,7 +182,7 @@ export async function checkAlerts(): Promise<PriceAlert[]> {
 
   for (let i = 0; i < standardIds.length; i += BATCH_SIZE) {
     const batch = standardIds.slice(i, i + BATCH_SIZE);
-    const url = `${baseUrl}/simple/price?ids=${batch.join(',')}&vs_currencies=usd&include_24hr_change=true&include_24hr_vol=true&include_market_cap=true`;
+    const url = `${baseUrl}/simple/price?ids=${batch.map(encodeURIComponent).join(',')}&vs_currencies=usd&include_24hr_change=true&include_24hr_vol=true&include_market_cap=true`;
     try {
       const res = await fetch(url, { headers });
       if (!res.ok) continue;

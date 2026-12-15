@@ -46,8 +46,10 @@ function verifyTransferTx(
   }
 
   const recipientPk = new PublicKey(recipient);
+  const mintPk = mint ? new PublicKey(mint) : null;
   const expectedRaw = BigInt(Math.round(uiAmount * 10 ** decimals));
   let transfers = 0;
+  let ataCreates = 0;
 
   for (const ix of tx.instructions) {
     const p = ix.programId.toBase58();
@@ -55,9 +57,20 @@ function verifyTransferTx(
     if (p === 'ComputeBudget111111111111111111111111111111' || MEMO_PROGRAMS.has(p)) continue;
 
     if (p === 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL') {
-      if (!ix.keys[2]?.pubkey.equals(recipientPk)) {
-        throw new Error('ATA creation for unexpected owner.');
+      if (!mintPk) {
+        throw new Error('Unexpected ATA creation in native SOL transfer.');
       }
+      if (ataCreates >= 1) {
+        throw new Error('Too many ATA creation instructions in transfer.');
+      }
+      if (
+        !ix.keys[0]?.pubkey.equals(sender) ||
+        !ix.keys[2]?.pubkey.equals(recipientPk) ||
+        !ix.keys[3]?.pubkey.equals(mintPk)
+      ) {
+        throw new Error('ATA creation has unexpected payer, owner, or mint.');
+      }
+      ataCreates++;
       continue;
     }
 
@@ -70,9 +83,10 @@ function verifyTransferTx(
       const tokenProg = ix.programId;
       const expectedSrc = getAssociatedTokenAddressSync(mintPk, sender, true, tokenProg);
       const expectedDst = getAssociatedTokenAddressSync(mintPk, recipientPk, true, tokenProg);
-      const srcOk = decoded.keys.source.pubkey.equals(expectedSrc);
-      const dstOk = decoded.keys.destination.pubkey.equals(expectedDst);
-      const mintOk = decoded.keys.mint.pubkey.equals(mintPk);
+      const dkeys = decoded.keys as any;
+      const srcOk = dkeys.source.pubkey.equals(expectedSrc);
+      const dstOk = dkeys.destination.pubkey.equals(expectedDst);
+      const mintOk = dkeys.mint.pubkey.equals(mintPk);
       const amtOk = (decoded.data as any).amount === expectedRaw;
       if (!srcOk || !dstOk || !mintOk || !amtOk) {
         throw new Error('Token transfer does not match confirmed recipient/amount/mint.');
@@ -108,6 +122,7 @@ function verifyKoraTransferTx(
   uiAmount: number,
   decimals: number,
   koraFeePayer: PublicKey,
+  senderFeeAta: PublicKey,
   koraPaymentAddr: PublicKey,
   maxFeeBaseUnits: bigint
 ): void {
@@ -116,24 +131,43 @@ function verifyKoraTransferTx(
   }
 
   const recipientPk = new PublicKey(recipient);
+  const mintPk = mint ? new PublicKey(mint) : null;
   const expectedRaw = BigInt(Math.round(uiAmount * 10 ** decimals));
   const feeCap = maxFeeBaseUnits < MAX_KORA_FEE_BASE ? maxFeeBaseUnits : MAX_KORA_FEE_BASE;
   let mainTransfers = 0;
   let feeTransfers = 0;
+  let ataCreates = 0;
 
   for (const ix of tx.instructions) {
     const p = ix.programId.toBase58();
     if (p === 'ComputeBudget111111111111111111111111111111' || MEMO_PROGRAMS.has(p)) continue;
 
-    if (p === 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL') continue;
+    if (p === 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL') {
+      if (!mintPk || ataCreates >= 1) {
+        throw new Error('Unexpected ATA creation in Kora transfer.');
+      }
+      if (
+        !ix.keys[2]?.pubkey.equals(recipientPk) ||
+        !ix.keys[3]?.pubkey.equals(mintPk)
+      ) {
+        throw new Error('ATA creation in Kora transfer has unexpected owner or mint.');
+      }
+      ataCreates++;
+      continue;
+    }
 
     if (p === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' || p === 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb') {
       const decoded = decodeInstruction(ix, ix.programId);
       const ixType = decoded.data.instruction;
+      const dkeys = decoded.keys as any;
 
-      // Kora fee: plain Transfer to the Kora payment address
+      // Kora fee: plain Transfer from sender's expected fee ATA to the Kora payment address
       if (ixType === TokenInstruction.Transfer &&
-          decoded.keys.destination.pubkey.equals(koraPaymentAddr)) {
+          dkeys.destination.pubkey.equals(koraPaymentAddr)) {
+        if (!dkeys.source.pubkey.equals(senderFeeAta) ||
+            !dkeys.owner.pubkey.equals(sender)) {
+          throw new Error('Kora fee transfer source or owner mismatch.');
+        }
         const amt = BigInt((decoded.data as any).amount?.toString() ?? '0');
         if (amt > feeCap) {
           throw new Error('Kora fee exceeds allowed maximum.');
@@ -148,9 +182,9 @@ function verifyKoraTransferTx(
         const tokenProg = ix.programId;
         const expectedSrc = getAssociatedTokenAddressSync(mintPk, sender, true, tokenProg);
         const expectedDst = getAssociatedTokenAddressSync(mintPk, recipientPk, true, tokenProg);
-        if (!decoded.keys.source.pubkey.equals(expectedSrc) ||
-            !decoded.keys.destination.pubkey.equals(expectedDst) ||
-            !decoded.keys.mint.pubkey.equals(mintPk) ||
+        if (!dkeys.source.pubkey.equals(expectedSrc) ||
+            !dkeys.destination.pubkey.equals(expectedDst) ||
+            !dkeys.mint.pubkey.equals(mintPk) ||
             (decoded.data as any).amount !== expectedRaw) {
           throw new Error('Kora main transfer does not match confirmed recipient/amount.');
         }
@@ -163,8 +197,8 @@ function verifyKoraTransferTx(
         const tokenProg = ix.programId;
         const expectedSrc = getAssociatedTokenAddressSync(mintPk, sender, true, tokenProg);
         const expectedDst = getAssociatedTokenAddressSync(mintPk, recipientPk, true, tokenProg);
-        if (!decoded.keys.source.pubkey.equals(expectedSrc) ||
-            !decoded.keys.destination.pubkey.equals(expectedDst) ||
+        if (!dkeys.source.pubkey.equals(expectedSrc) ||
+            !dkeys.destination.pubkey.equals(expectedDst) ||
             (decoded.data as any).amount !== expectedRaw) {
           throw new Error('Kora main transfer does not match confirmed recipient/amount.');
         }
@@ -195,34 +229,48 @@ const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 const JUPITER_V6 = 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4';
 const MAX_SOL_OVERHEAD = 15_000_000n; // ~0.015 SOL for fees + rent
 
-const publicConn = new Connection('https://api.mainnet-beta.solana.com', 'confirmed');
+const publicConns = [
+  new Connection('https://api.mainnet-beta.solana.com', 'confirmed'),
+  new Connection('https://solana-rpc.publicnode.com', 'confirmed'),
+];
 
 async function simulateIndependent(tx: VersionedTransaction, addrs: string[]) {
-  for (let i = 0; i < 3; i++) {
-    try {
-      const r = await publicConn.simulateTransaction(tx, {
-        sigVerify: false,
-        accounts: { addresses: addrs, encoding: 'jsonParsed' as any },
-      });
-      return { err: r.value.err, accounts: r.value.accounts ?? [] };
-    } catch (e: any) {
-      if (!/429|Too Many/i.test(e?.message ?? '')) throw e;
-      await new Promise((resolve) => setTimeout(resolve, 800 * (i + 1)));
+  let lastErr: any;
+  for (const conn of publicConns) {
+    for (let i = 0; i < 2; i++) {
+      try {
+        const r = await conn.simulateTransaction(tx, {
+          sigVerify: false,
+          accounts: { addresses: addrs, encoding: 'jsonParsed' as any },
+        });
+        return { err: r.value.err, accounts: r.value.accounts ?? [], conn };
+      } catch (e: any) {
+        lastErr = e;
+        if (!/429|Too Many|fetch|network|timeout/i.test(e?.message ?? '')) throw e;
+        await new Promise((resolve) => setTimeout(resolve, 600 * (i + 1)));
+      }
     }
   }
-  throw new Error('Solana RPC is busy. Please try again in a moment.');
+  throw new Error(
+    `Independent Solana RPC verification unavailable (${lastErr?.message ?? 'rate limited'}). Refusing to sign unverified swap.`
+  );
 }
 
 async function mintProgram(mint: string): Promise<PublicKey> {
-  const info = await publicConn.getAccountInfo(new PublicKey(mint), 'confirmed');
-  if (!info) throw new Error('Mint not found.');
-  return info.owner;
+  const pk = new PublicKey(mint);
+  for (const conn of publicConns) {
+    try {
+      const info = await conn.getAccountInfo(pk, 'confirmed');
+      if (info) return info.owner;
+    } catch {
+      // try next public RPC
+    }
+  }
+  throw new Error('Mint not found on Solana RPC.');
 }
 
 const SWAP_IX_PROGRAMS = new Set([
   'ComputeBudget111111111111111111111111111111',
-  'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
-  JUPITER_V6,
   ...MEMO_PROGRAMS,
 ]);
 
@@ -234,7 +282,7 @@ async function verifySwapTx(
   outputMint: string,
   maxInAmount: bigint,
   minOutAmount: bigint,
-  backendBaseUrl?: string,
+  _backendBaseUrl?: string,
 ): Promise<void> {
   const keys = tx.message.staticAccountKeys;
   if (keys.length === 0) throw new Error('Swap transaction has no account keys.');
@@ -245,6 +293,12 @@ async function verifySwapTx(
   }
 
   const isInputSol = inputMint === WSOL_MINT;
+  const inputMintPk = new PublicKey(inputMint);
+  const outputMintPk = new PublicKey(outputMint);
+  const recipientPk = new PublicKey(recipientBase58);
+
+  let jupiterSwapCount = 0;
+  let ataCreateCount = 0;
 
   for (const cix of tx.message.compiledInstructions) {
     const progKey = keys[cix.programIdIndex];
@@ -252,6 +306,32 @@ async function verifySwapTx(
     const progId = progKey.toBase58();
 
     if (SWAP_IX_PROGRAMS.has(progId)) continue;
+
+    if (progId === JUPITER_V6) {
+      jupiterSwapCount++;
+      if (jupiterSwapCount > 1) {
+        throw new Error('Swap contains multiple Jupiter swap instructions. Refusing to sign.');
+      }
+      continue;
+    }
+
+    if (progId === 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL') {
+      ataCreateCount++;
+      if (ataCreateCount > 2) {
+        throw new Error('Swap contains too many ATA creations. Refusing to sign.');
+      }
+      const ks = cix.accountKeyIndexes.map((i: number) => keys[i]);
+      if (ks.length < 4 || ks.slice(0, 4).some((k: PublicKey | undefined) => !k)) {
+        throw new Error('ATA creation in swap uses lookup-table accounts. Refusing to sign.');
+      }
+      const payerOk = ks[0].equals(sender);
+      const ownerOk = ks[2].equals(sender) || ks[2].equals(recipientPk);
+      const mintOk = ks[3].equals(inputMintPk) || ks[3].equals(outputMintPk);
+      if (!payerOk || !ownerOk || !mintOk) {
+        throw new Error('ATA creation in swap targets unexpected payer, owner, or mint.');
+      }
+      continue;
+    }
 
     if (isInputSol && (progId === '11111111111111111111111111111111' ||
                        progId === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')) {
@@ -271,9 +351,9 @@ async function verifySwapTx(
     throw new Error(`Swap contains unexpected program ${progId}. Refusing to sign.`);
   }
 
-  const inputMintPk = new PublicKey(inputMint);
-  const outputMintPk = new PublicKey(outputMint);
-  const recipientPk = new PublicKey(recipientBase58);
+  if (jupiterSwapCount !== 1) {
+    throw new Error(`Expected exactly 1 Jupiter swap instruction, found ${jupiterSwapCount}.`);
+  }
 
   const [inputProgId, outputProgId] = await Promise.all([
     isInputSol ? Promise.resolve(new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')) : mintProgram(inputMint),
@@ -283,41 +363,36 @@ async function verifySwapTx(
   const senderInputAta = getAssociatedTokenAddressSync(inputMintPk, sender, true, inputProgId);
   const recipientOutputAta = getAssociatedTokenAddressSync(outputMintPk, recipientPk, true, outputProgId);
 
-  const watchAddrs = [senderInputAta.toBase58(), recipientOutputAta.toBase58()];
-  if (isInputSol) watchAddrs.push(sender.toBase58());
+  // Always watch sender native SOL (index 2) to prevent hidden SOL drains on SPL swaps too
+  const watchAddrs = [senderInputAta.toBase58(), recipientOutputAta.toBase58(), sender.toBase58()];
 
-  const txBase64 = Buffer.from(tx.serialize()).toString('base64');
-
-  let simResult;
-  try {
-    simResult = await simulateIndependent(tx, watchAddrs);
-  } catch (e: any) {
-    if (!/busy/i.test(e?.message ?? '')) throw e;
-    simResult = await simulateSwapOnBackend(txBase64, watchAddrs, backendBaseUrl);
-  }
+  // Always verify independently against public Solana RPC (never trust backend simulation)
+  const simResult = await simulateIndependent(tx, watchAddrs);
+  const rpcConn = simResult.conn;
 
   if (simResult.err) {
     throw new Error(`Swap simulation failed: ${JSON.stringify(simResult.err)}`);
   }
 
   const simAccounts = simResult.accounts;
-  if (!simAccounts || simAccounts.length < 2) {
-    throw new Error('Swap simulation returned no account data.');
+  if (!simAccounts || simAccounts.length < 3) {
+    throw new Error('Swap simulation returned incomplete account data.');
   }
 
-  if (isInputSol) {
-    const solAcct = simAccounts[2];
-    if (!solAcct) throw new Error('Simulation did not return sender SOL account.');
+  // Always enforce native SOL spend cap (swap input + fees/rent for SOL swaps, or fees/rent only for SPL swaps)
+  const solAcct = simAccounts[2];
+  if (!solAcct) throw new Error('Simulation did not return sender SOL account.');
+  const solPostBal = BigInt(solAcct.lamports);
+  const solPreBal = BigInt(await rpcConn.getBalance(sender, 'confirmed'));
+  const solSpent = solPreBal - solPostBal;
+  const maxAllowedSolSpend = isInputSol ? maxInAmount + MAX_SOL_OVERHEAD : MAX_SOL_OVERHEAD;
+  if (solSpent > maxAllowedSolSpend) {
+    throw new Error(
+      `Swap spends ${solSpent} lamports, exceeds max ${maxAllowedSolSpend}. Refusing to sign.`
+    );
+  }
 
-    const solPostBal = BigInt(solAcct.lamports);
-    const solPreBal = BigInt(await publicConn.getBalance(sender, 'confirmed'));
-    const solSpent = solPreBal - solPostBal;
-    if (solSpent > maxInAmount + MAX_SOL_OVERHEAD) {
-      throw new Error(
-        `Swap spends ${solSpent} lamports, exceeds max ${maxInAmount + MAX_SOL_OVERHEAD}.`
-      );
-    }
-  } else {
+  if (!isInputSol) {
     const senderAcct = simAccounts[0];
     if (!senderAcct?.data) {
       throw new Error('Simulation did not return sender token account.');
@@ -325,7 +400,7 @@ async function verifySwapTx(
     const senderPostBal = BigInt(
       (senderAcct.data as any)?.parsed?.info?.tokenAmount?.amount ?? ''
     );
-    const senderPreInfo = await publicConn.getTokenAccountBalance(senderInputAta, 'confirmed')
+    const senderPreInfo = await rpcConn.getTokenAccountBalance(senderInputAta, 'confirmed')
       .catch(() => null);
     if (!senderPreInfo) throw new Error('Could not read sender token balance.');
     const senderPreBal = BigInt(senderPreInfo.value.amount);
@@ -344,7 +419,7 @@ async function verifySwapTx(
   const recipientPostBal = BigInt(
     (recipientAcct.data as any)?.parsed?.info?.tokenAmount?.amount ?? ''
   );
-  const recipientPreInfo = await publicConn.getTokenAccountBalance(recipientOutputAta, 'confirmed')
+  const recipientPreInfo = await rpcConn.getTokenAccountBalance(recipientOutputAta, 'confirmed')
     .catch(() => null);
   const recipientPreBal = BigInt(recipientPreInfo?.value?.amount ?? '0');
   const received = recipientPostBal - recipientPreBal;
@@ -362,7 +437,6 @@ import {
   submitSignedTxOnBackend,
   estimateKoraFee,
   submitToKora,
-  simulateSwapOnBackend,
 } from './api';
 
 const APP_IDENTITY = {
@@ -745,7 +819,7 @@ export async function signAndSendKoraTransfer(
 
       verifyKoraTransferTx(
         tx, senderPubkey, recipientBase58, splMint, uiAmount, decimals ?? 9,
-        new PublicKey(feeEstimate.signerPubkey), paymentAta, feeBaseUnits
+        new PublicKey(feeEstimate.signerPubkey), senderFeeAta, paymentAta, feeBaseUnits
       );
 
       // Step 4: User signs via MWA

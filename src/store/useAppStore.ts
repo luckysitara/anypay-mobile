@@ -12,7 +12,7 @@ import {
   PriceAlert,
   PortfolioPnl,
 } from '../types';
-import { connectWallet, deauthorizeWallet } from '../services/wallet';
+import { connectWallet, deauthorizeWallet, signAlertAction } from '../services/wallet';
 import {
   fetchLiveRates,
   fetchWalletActivity,
@@ -284,14 +284,21 @@ export const useAppStore = create<AppState>()(
           throw new Error('Wallet not connected');
         }
 
+        const { signatureBase64, walletBase58, timestamp } = await signAlertAction(
+          'create-alert',
+          walletSession.publicKeyBase58
+        );
+
         const alert = await createAlertOnBackend(
           {
-            walletAddress: walletSession.publicKeyBase58,
+            walletAddress: walletBase58,
             tokenCoinGeckoId: params.tokenCoinGeckoId,
             tokenSymbol: params.tokenSymbol,
             alertType: params.alertType,
             threshold: params.threshold,
             expoPushToken,
+            signature: signatureBase64,
+            timestamp,
           },
           settings.backendBaseUrl
         );
@@ -302,13 +309,20 @@ export const useAppStore = create<AppState>()(
 
       removeAlert: async (alertId) => {
         const { settings } = get();
-        await deleteAlertOnBackend(alertId, settings.backendBaseUrl);
+        const { signatureBase64, walletBase58 } = await signAlertAction('delete', alertId);
+        await deleteAlertOnBackend(alertId, walletBase58, signatureBase64, settings.backendBaseUrl);
         set((state) => ({ alerts: state.alerts.filter((a) => a.id !== alertId) }));
       },
 
       dismissTriggeredAlert: async (alertId) => {
         const { settings } = get();
-        const updated = await dismissAlertOnBackend(alertId, settings.backendBaseUrl);
+        const { signatureBase64, walletBase58 } = await signAlertAction('dismiss', alertId);
+        const updated = await dismissAlertOnBackend(
+          alertId,
+          walletBase58,
+          signatureBase64,
+          settings.backendBaseUrl
+        );
         set((state) => ({
           alerts: state.alerts.map((a) => (a.id === alertId ? updated : a)),
         }));

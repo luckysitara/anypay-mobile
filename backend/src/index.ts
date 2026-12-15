@@ -1,8 +1,9 @@
 import 'dotenv/config';
-import { createPublicKey, verify as cryptoVerify } from 'crypto';
+import { createPublicKey, randomBytes, verify as cryptoVerify } from 'crypto';
 import { PublicKey } from '@solana/web3.js';
 import express from 'express';
 import cors from 'cors';
+import QRCode from 'qrcode';
 import {
   getLiveRates,
   getTokenPricesByContract,
@@ -35,9 +36,10 @@ import {
   getStoredPayment,
   isSignatureUsed,
   listMerchantPayments,
+  toPublicPayment,
   updateStoredPayment,
 } from './lib/payments.js';
-import { sendMerchantWebhook } from './lib/webhooks.js';
+import { isUnsafeUrl, sendMerchantWebhook } from './lib/webhooks.js';
 import { checkRateLimit } from './lib/rateLimit.js';
 import {
   estimateTransactionFee,
@@ -54,6 +56,8 @@ import {
   getAlertCounts,
   toPublicAlert,
   countActiveByWallet,
+  VALID_ALERT_TYPES,
+  type AlertType,
 } from './lib/alerts.js';
 import { getPortfolioPnl, fetchOhlcv, searchTokens } from './lib/pnl.js';
 
@@ -63,6 +67,11 @@ const startedAt = Date.now();
 
 app.set('trust proxy', 'loopback');
 app.use(cors());
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  next();
+});
 app.use(express.json({ limit: '1mb' }));
 
 const CURRENCY_SYMBOLS: Record<string, string> = {
@@ -216,6 +225,10 @@ app.get('/api/wallet/balances', async (req, res) => {
 
 // 3b. Resolve Seeker .skr username for a Solana wallet address
 app.get('/api/wallet/skr', async (req, res) => {
+  if (!checkRateLimit(`skr:${clientIp(req)}`, 30, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   const address = String(req.query.address || '').trim();
   const cluster = parseCluster(String(req.query.cluster || 'mainnet-beta'));
   if (!isValidAddress(address)) {
@@ -228,6 +241,10 @@ app.get('/api/wallet/skr', async (req, res) => {
 
 // 4. Wallet recent on-chain signatures
 app.get('/api/wallet/activity', async (req, res) => {
+  if (!checkRateLimit(`activity:${clientIp(req)}`, 30, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   const address = String(req.query.address || '').trim();
   const cluster = parseCluster(String(req.query.cluster || 'mainnet-beta'));
   const limit = Number(req.query.limit || 15);
@@ -247,6 +264,10 @@ app.get('/api/wallet/activity', async (req, res) => {
 
 // 5. Merchant Payments: Create, List, Poll Status
 app.post('/api/payments', async (req, res) => {
+  if (!checkRateLimit(`pay-create:${clientIp(req)}`, 20, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   try {
     const {
       merchantAddress,
@@ -267,12 +288,18 @@ app.post('/api/payments', async (req, res) => {
 
     const amount = Number(fiatAmount);
     const currency = String(fiatCurrencyCode || 'USD').toUpperCase();
-    if (!Number.isFinite(amount) || amount <= 0) {
-      res.status(400).json({ error: 'fiatAmount must be positive' });
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 10_000_000) {
+      res.status(400).json({ error: 'fiatAmount must be positive and within allowed bounds' });
       return;
     }
     if (!CURRENCY_SYMBOLS[currency]) {
       res.status(400).json({ error: `Unsupported currency: ${currency}` });
+      return;
+    }
+
+    const cleanWebhook = webhookUrl ? String(webhookUrl).trim() : '';
+    if (cleanWebhook && (await isUnsafeUrl(cleanWebhook))) {
+      res.status(400).json({ error: 'webhookUrl must be a public HTTPS URL' });
       return;
     }
 
@@ -283,23 +310,26 @@ app.post('/api/payments', async (req, res) => {
       return;
     }
 
-    const tipPct = Math.max(0, Number(tipPercent || 0));
+    const rawTip = Number(tipPercent || 0);
+    const tipPct = Number.isFinite(rawTip) ? Math.min(Math.max(0, rawTip), 100) : 0;
     const totalFiat = Number((amount * (1 + tipPct / 100)).toFixed(2));
     const usdcAmount = Number((totalFiat / ratePerUsdc).toFixed(6));
     const usdcMint = USDC_MINT_BY_CLUSTER[cluster];
-    const id = `ap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const id = `ap_${randomBytes(12).toString('hex')}`;
     const referenceKey = generateReferenceKey();
     const now = Date.now();
+    const cleanMerchantName = (String(merchantName || 'Merchant').trim() || 'Merchant').slice(0, 80);
+    const cleanNote = String(note || '').trim().slice(0, 200);
     const noteText =
       tipPct > 0
-        ? [String(note || '').trim(), `Includes ${tipPct}% tip`].filter(Boolean).join(' · ')
-        : String(note || '').trim();
+        ? [cleanNote, `Includes ${tipPct}% tip`].filter(Boolean).join(' · ')
+        : cleanNote;
 
     const payment = createStoredPayment({
       id,
       referenceKey,
       direction: 'received',
-      merchantName: String(merchantName || 'Merchant').trim() || 'Merchant',
+      merchantName: cleanMerchantName,
       merchantAddress: merchantAddress.trim(),
       fiatAmount: totalFiat,
       fiatCurrencyCode: currency,
@@ -312,7 +342,7 @@ app.post('/api/payments', async (req, res) => {
       note: noteText,
       status: 'pending',
       txSignature: null,
-      webhookUrl: webhookUrl ? String(webhookUrl).trim() : undefined,
+      webhookUrl: cleanWebhook || undefined,
       cluster,
       createdAtMillis: now,
       expiresAtMillis: now + 15 * 60_000,
@@ -328,7 +358,7 @@ app.post('/api/payments', async (req, res) => {
     });
 
     res.status(201).json({
-      payment,
+      payment: toPublicPayment(payment),
       solanaPayUrl: `solana:${payment.merchantAddress}?${qs.toString()}`,
     });
   } catch (err: any) {
@@ -337,16 +367,24 @@ app.post('/api/payments', async (req, res) => {
 });
 
 app.get('/api/payments', (req, res) => {
+  if (!checkRateLimit(`pay-list:${clientIp(req)}`, 30, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   const merchant = String(req.query.merchant || '').trim();
   if (!isValidAddress(merchant)) {
     res.status(400).json({ error: 'Valid merchant query parameter required' });
     return;
   }
-  const payments = listMerchantPayments(merchant);
+  const payments = listMerchantPayments(merchant).map(toPublicPayment);
   res.json({ payments });
 });
 
 app.get('/api/payments/:id', async (req, res) => {
+  if (!checkRateLimit(`pay-get:${clientIp(req)}`, 40, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   const payment = getStoredPayment(req.params.id);
   if (!payment) {
     res.status(404).json({ error: 'Payment not found' });
@@ -376,11 +414,11 @@ app.get('/api/payments/:id', async (req, res) => {
         })!;
         clearSigCache(payment.referenceKey);
         sendMerchantWebhook(updated).catch(() => {});
-        res.json({ payment: updated });
+        res.json({ payment: toPublicPayment(updated) });
         return;
       } else if (check.found && payment.status === 'pending') {
         const updated = updateStoredPayment(payment.id, { status: 'confirming' })!;
-        res.json({ payment: updated });
+        res.json({ payment: toPublicPayment(updated) });
         return;
       }
     } catch {
@@ -388,7 +426,7 @@ app.get('/api/payments/:id', async (req, res) => {
     }
   }
 
-  res.json({ payment });
+  res.json({ payment: toPublicPayment(payment) });
 });
 
 // 6. Live Jupiter Swap v1 Quote (server-side x-api-key)
@@ -421,6 +459,10 @@ app.post('/api/quote', async (req, res) => {
 
 // 7. Build unsigned direct SOL/SPL transfer transaction server-side via Helius RPC
 app.post('/api/tx/build-transfer', async (req, res) => {
+  if (!checkRateLimit(`build-tx:${clientIp(req)}`, 25, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   try {
     const {
       cluster: rawCluster,
@@ -468,6 +510,10 @@ app.post('/api/tx/build-transfer', async (req, res) => {
 
 // 8. Build unsigned Jupiter Swap-to-Pay VersionedTransaction server-side
 app.post('/api/tx/build-swap', async (req, res) => {
+  if (!checkRateLimit(`build-swap:${clientIp(req)}`, 20, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   try {
     const { cluster: rawCluster, sender, recipient, outputMint, quoteResponse, reference, memo } = req.body ?? {};
     const cluster = parseCluster(rawCluster);
@@ -531,32 +577,47 @@ app.post('/api/tx/submit', async (req, res) => {
 });
 
 // 10. Confirm payment on-chain + trigger webhook
+const BASE58_SIG_RE = /^[1-9A-HJ-NP-Za-km-z]{64,96}$/;
+
 app.post('/api/confirm', async (req, res) => {
+  if (!checkRateLimit(`confirm:${clientIp(req)}`, 15, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   try {
     const { paymentId, txSignature } = req.body ?? {};
     if (!paymentId || !txSignature) {
       res.status(400).json({ error: 'paymentId and txSignature required' });
       return;
     }
+    const cleanSig = String(txSignature).trim();
+    if (!BASE58_SIG_RE.test(cleanSig)) {
+      res.status(400).json({ error: 'Invalid transaction signature format' });
+      return;
+    }
 
-    const payment = getStoredPayment(paymentId);
+    const payment = getStoredPayment(String(paymentId));
     if (!payment) {
       res.status(404).json({ error: 'Payment not found' });
       return;
     }
     if (payment.status === 'paid') {
-      res.json({ payment });
+      res.json({ payment: toPublicPayment(payment) });
+      return;
+    }
+    if (payment.status === 'expired') {
+      res.status(400).json({ error: 'Payment link has expired' });
       return;
     }
 
-    if (isSignatureUsed(txSignature)) {
+    if (isSignatureUsed(cleanSig)) {
       res.status(400).json({ error: 'This transaction signature has already been used for another payment' });
       return;
     }
 
     const verified = await verifySignatureOnChain({
       cluster: payment.cluster,
-      txSignature,
+      txSignature: cleanSig,
       expectedReference: payment.referenceKey,
       expectedRecipient: payment.merchantAddress,
       expectedMint: payment.mintAddress || USDC_MINT_BY_CLUSTER[payment.cluster],
@@ -570,10 +631,11 @@ app.post('/api/confirm', async (req, res) => {
 
     const updated = updateStoredPayment(payment.id, {
       status: 'paid',
-      txSignature,
+      txSignature: cleanSig,
     })!;
+    clearSigCache(payment.referenceKey);
     sendMerchantWebhook(updated).catch(() => {});
-    res.json({ payment: updated });
+    res.json({ payment: toPublicPayment(updated) });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Failed to confirm payment' });
   }
@@ -591,6 +653,10 @@ app.get('/api/kora/status', async (_req, res) => {
 
 // 12. Estimate gas fee in user's token via Kora paymaster
 app.post('/api/kora/estimate', async (req, res) => {
+  if (!checkRateLimit(`kora-est:${clientIp(req)}`, 20, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   try {
     const { transaction, feeToken } = req.body ?? {};
     if (!transaction) {
@@ -704,6 +770,22 @@ app.get('/api/tokens/search', async (req, res) => {
 
 // 17. Price alerts CRUD
 const MAX_ACTIVE_ALERTS_PER_WALLET = 50;
+const TOKEN_CG_ID_RE = /^(solana:[1-9A-HJ-NP-Za-km-z]{32,44}|[a-z0-9-]{1,64})$/i;
+const EXPO_PUSH_TOKEN_RE = /^(ExponentPushToken|ExpoPushToken)\[[A-Za-z0-9_-]{10,64}\]$/;
+const usedAlertSignatures = new Map<string, number>();
+
+function consumeAlertSignature(sig: string): boolean {
+  const now = Date.now();
+  if (usedAlertSignatures.size > 5_000) {
+    for (const [k, exp] of usedAlertSignatures) {
+      if (exp <= now) usedAlertSignatures.delete(k);
+    }
+  }
+  const existingExp = usedAlertSignatures.get(sig);
+  if (existingExp && existingExp > now) return false;
+  usedAlertSignatures.set(sig, now + 360_000);
+  return true;
+}
 
 app.post('/api/alerts', async (req, res) => {
   const ip = clientIp(req);
@@ -731,31 +813,65 @@ app.post('/api/alerts', async (req, res) => {
       return;
     }
 
+    const cleanWallet = String(walletAddress).trim();
+    if (!isValidAddress(cleanWallet)) {
+      res.status(400).json({ error: 'Invalid Solana walletAddress' });
+      return;
+    }
+
+    const cleanTokenId = String(tokenCoinGeckoId).trim();
+    if (!TOKEN_CG_ID_RE.test(cleanTokenId)) {
+      res.status(400).json({ error: 'Invalid tokenCoinGeckoId format' });
+      return;
+    }
+
+    if (!VALID_ALERT_TYPES.has(alertType as AlertType)) {
+      res.status(400).json({ error: 'Invalid alertType' });
+      return;
+    }
+
+    const numThreshold = Number(threshold);
+    if (!Number.isFinite(numThreshold) || numThreshold <= 0 || numThreshold > 1e15) {
+      res.status(400).json({ error: 'threshold must be a positive finite number' });
+      return;
+    }
+
+    const cleanPushToken = String(expoPushToken || '').trim();
+    if (cleanPushToken && !EXPO_PUSH_TOKEN_RE.test(cleanPushToken)) {
+      res.status(400).json({ error: 'Invalid expoPushToken format' });
+      return;
+    }
+
     const ts = Number(timestamp);
     const now = Math.floor(Date.now() / 1000);
-    if (Math.abs(now - ts) > 300) {
+    if (!Number.isFinite(ts) || Math.abs(now - ts) > 300) {
       res.status(401).json({ error: 'Signature expired (older than 5 minutes)' });
       return;
     }
 
-    const expectedMsg = `anypay:create-alert:${walletAddress}:${ts}`;
-    if (!verifyWalletSignature(walletAddress, expectedMsg, signature)) {
+    const expectedMsg = `anypay:create-alert:${cleanWallet}:${ts}`;
+    if (!verifyWalletSignature(cleanWallet, expectedMsg, String(signature))) {
       res.status(401).json({ error: 'Invalid wallet signature' });
       return;
     }
 
-    if (countActiveByWallet(walletAddress) >= MAX_ACTIVE_ALERTS_PER_WALLET) {
+    if (!consumeAlertSignature(String(signature))) {
+      res.status(409).json({ error: 'Alert signature already used' });
+      return;
+    }
+
+    if (countActiveByWallet(cleanWallet) >= MAX_ACTIVE_ALERTS_PER_WALLET) {
       res.status(429).json({ error: `Maximum ${MAX_ACTIVE_ALERTS_PER_WALLET} active alerts per wallet` });
       return;
     }
 
     const alert = createAlert({
-      walletAddress,
-      tokenCoinGeckoId,
-      tokenSymbol: tokenSymbol || tokenCoinGeckoId,
-      alertType,
-      threshold: Number(threshold),
-      expoPushToken: expoPushToken || '',
+      walletAddress: cleanWallet,
+      tokenCoinGeckoId: cleanTokenId,
+      tokenSymbol: String(tokenSymbol || cleanTokenId).slice(0, 16),
+      alertType: alertType as AlertType,
+      threshold: numThreshold,
+      expoPushToken: cleanPushToken,
     });
 
     res.status(201).json({ alert: toPublicAlert(alert) });
@@ -765,9 +881,13 @@ app.post('/api/alerts', async (req, res) => {
 });
 
 app.get('/api/alerts', (req, res) => {
+  if (!checkRateLimit(`alert-list:${clientIp(req)}`, 30, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   const wallet = String(req.query.wallet || '').trim();
-  if (!wallet) {
-    res.status(400).json({ error: 'wallet query parameter required' });
+  if (!wallet || !isValidAddress(wallet)) {
+    res.status(400).json({ error: 'Valid wallet query parameter required' });
     return;
   }
   const alerts = getAlertsByWallet(wallet);
@@ -775,6 +895,10 @@ app.get('/api/alerts', (req, res) => {
 });
 
 app.delete('/api/alerts/:id', (req, res) => {
+  if (!checkRateLimit(`alert-del:${clientIp(req)}`, 20, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   const wallet = String(req.query.wallet || req.body?.wallet || '').trim();
   const signature = String(req.query.signature || req.body?.signature || '').trim();
   if (!wallet || !signature) {
@@ -795,6 +919,10 @@ app.delete('/api/alerts/:id', (req, res) => {
 });
 
 app.post('/api/alerts/:id/dismiss', (req, res) => {
+  if (!checkRateLimit(`alert-dis:${clientIp(req)}`, 20, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   const wallet = String(req.query.wallet || req.body?.wallet || '').trim();
   const signature = String(req.query.signature || req.body?.signature || '').trim();
   if (!wallet || !signature) {
@@ -898,6 +1026,10 @@ setInterval(async () => {
 
 // 20. Wallet Onchain DEX Trades (CoinGecko Onchain Analyst+ API)
 app.get('/api/wallet/trades', async (req, res) => {
+  if (!checkRateLimit(`trades:${clientIp(req)}`, 30, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded' });
+    return;
+  }
   const address = String(req.query.address || '').trim();
   if (!address || !isValidAddress(address)) {
     res.status(400).json({ error: 'Valid Solana wallet address required' });
@@ -1052,6 +1184,7 @@ app.post('/api/simulate-swap', async (req, res) => {
 
 // Mint info endpoint — returns which program owns a mint (Token vs Token-2022)
 const mintOwnerCache = new Map<string, string>();
+const MAX_MINT_OWNER_CACHE = 2_000;
 
 app.get('/api/mint-info', async (req, res) => {
   const ip = clientIp(req);
@@ -1061,8 +1194,8 @@ app.get('/api/mint-info', async (req, res) => {
   }
 
   const mint = String(req.query.mint || '').trim();
-  if (!mint) {
-    res.status(400).json({ error: 'mint query parameter required' });
+  if (!mint || !isValidAddress(mint)) {
+    res.status(400).json({ error: 'Valid Solana mint query parameter required' });
     return;
   }
 
@@ -1081,6 +1214,10 @@ app.get('/api/mint-info', async (req, res) => {
       return;
     }
     const owner = info.owner.toBase58();
+    if (mintOwnerCache.size >= MAX_MINT_OWNER_CACHE) {
+      const oldest = mintOwnerCache.keys().next().value;
+      if (oldest) mintOwnerCache.delete(oldest);
+    }
     mintOwnerCache.set(mint, owner);
     res.json({ owner });
   } catch (err: any) {
@@ -1090,6 +1227,18 @@ app.get('/api/mint-info', async (req, res) => {
 
 // --- Web Checkout Page (shareable merchant payment link) ---
 app.get('/pay/:id', async (req, res) => {
+  if (!checkRateLimit(`pay-page:${clientIp(req)}`, 40, 60_000)) {
+    res.status(429).send('Too many requests');
+    return;
+  }
+
+  const nonce = randomBytes(16).toString('base64');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader(
+    'Content-Security-Policy',
+    `default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; script-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`
+  );
+
   const payment = getStoredPayment(req.params.id);
   if (!payment) {
     res.status(404).send('<!DOCTYPE html><html><head><title>Not Found</title></head><body style="font-family:system-ui;text-align:center;padding:60px 20px;background:#0a0f14;color:#fff"><h1>Payment Not Found</h1><p>This payment link has expired or does not exist.</p></body></html>');
@@ -1105,16 +1254,24 @@ app.get('/pay/:id', async (req, res) => {
     memo: `anypay:${payment.id}`,
   });
   const solanaPayUrl = `solana:${payment.merchantAddress}?${qs.toString()}`;
-  const qrApiUrl = `https://api.qrserver.com/v1/create-qr-code/?size=280x280&data=${encodeURIComponent(solanaPayUrl)}`;
-  const statusClass = payment.status === 'paid' ? 'paid' : payment.status === 'expired' ? 'expired' : 'pending';
-  const statusLabel = payment.status === 'paid' ? 'Paid' : payment.status === 'expired' ? 'Expired' : 'Awaiting Payment';
+  const qrSvg =
+    payment.status === 'pending' || payment.status === 'confirming'
+      ? await QRCode.toString(solanaPayUrl, {
+          type: 'svg',
+          width: 280,
+          margin: 1,
+          color: { dark: '#0a0f14', light: '#ffffff' },
+        })
+      : '';
+  const safeTxSig =
+    payment.txSignature && BASE58_SIG_RE.test(payment.txSignature) ? payment.txSignature : null;
 
   res.send(`<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>Pay ${payment.fiatCurrencySymbol}${payment.fiatAmount.toLocaleString()} to ${payment.merchantName} — AnyPay</title>
+<title>Pay ${escHtml(payment.fiatCurrencySymbol)}${escHtml(payment.fiatAmount.toLocaleString())} to ${escHtml(payment.merchantName)} — AnyPay</title>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 body{font-family:system-ui,-apple-system,sans-serif;background:#0a0f14;color:#e8edf2;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:24px 16px}
@@ -1125,7 +1282,7 @@ body{font-family:system-ui,-apple-system,sans-serif;background:#0a0f14;color:#e8
 .amount-usdc{font-size:15px;color:#8b9baf;margin:4px 0 16px}
 .note{font-size:14px;color:#8b9baf;margin-bottom:16px;font-style:italic}
 .qr-wrap{background:#fff;border-radius:16px;padding:16px;display:inline-block;margin:16px 0}
-.qr-wrap img{width:280px;height:280px;display:block}
+.qr-wrap svg{width:280px;height:280px;display:block}
 .status{display:inline-block;padding:6px 16px;border-radius:999px;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;margin:16px 0}
 .pending{background:rgba(251,191,36,.15);color:#fbbf24}
 .paid{background:rgba(52,211,153,.15);color:#34d399}
@@ -1145,51 +1302,75 @@ body{font-family:system-ui,-apple-system,sans-serif;background:#0a0f14;color:#e8
 <div class="card">
   <div class="logo">AnyPay</div>
   <div class="merchant">${escHtml(payment.merchantName)}</div>
-  <div class="amount-fiat">${escHtml(payment.fiatCurrencySymbol)}${payment.fiatAmount.toLocaleString()}</div>
-  <div class="amount-usdc">${payment.tokenAmount.toFixed(2)} USDC on Solana</div>
+  <div class="amount-fiat">${escHtml(payment.fiatCurrencySymbol)}${escHtml(payment.fiatAmount.toLocaleString())}</div>
+  <div class="amount-usdc">${escHtml(payment.tokenAmount.toFixed(2))} USDC on Solana</div>
   ${payment.note ? `<div class="note">${escHtml(payment.note)}</div>` : ''}
 
   <div id="status-area">
     ${payment.status === 'paid' ? `
       <div class="check">&#10003;</div>
       <span class="status paid">Paid</span>
-      ${payment.txSignature ? `<a class="tx-link" href="https://solscan.io/tx/${payment.txSignature}" target="_blank" rel="noopener">View on Solscan &rarr;</a>` : ''}
+      ${safeTxSig ? `<a class="tx-link" href="https://solscan.io/tx/${encodeURIComponent(safeTxSig)}" target="_blank" rel="noopener noreferrer">View on Solscan &rarr;</a>` : ''}
     ` : payment.status === 'expired' ? `
       <div class="expired-msg">&#9202;</div>
       <span class="status expired">Expired</span>
     ` : `
-      <div class="qr-wrap"><img src="${qrApiUrl}" alt="Solana Pay QR Code"/></div>
+      <div class="qr-wrap" aria-label="Solana Pay QR Code">${qrSvg}</div>
       <span class="status pending" id="status-badge">Awaiting Payment</span>
-      <a class="pay-btn" href="${solanaPayUrl}">Open in Wallet</a>
+      <a class="pay-btn" href="${escHtml(solanaPayUrl)}">Open in Wallet</a>
     `}
   </div>
 
   <div class="divider"></div>
   <div class="footer">
-    Powered by <a href="https://github.com/luckysitara/anypay-mobile">AnyPay</a> &middot; Solana Pay
+    Powered by <a href="https://github.com/luckysitara/anypay-mobile" rel="noopener noreferrer">AnyPay</a> &middot; Solana Pay
   </div>
 </div>
 
 ${payment.status === 'pending' || payment.status === 'confirming' ? `
-<script>
+<script nonce="${nonce}">
 (function poll(){
-  setTimeout(async()=>{
-    try{
-      const r=await fetch('/api/payments/${payment.id}');
-      if(!r.ok){poll();return}
-      const d=await r.json();
-      if(d.payment.status==='paid'){
-        document.getElementById('status-area').innerHTML=
-          '<div class="check">&#10003;</div><span class="status paid">Paid</span>'
-          +(d.payment.txSignature?'<a class="tx-link" href="https://solscan.io/tx/'+d.payment.txSignature+'" target="_blank" rel="noopener">View on Solscan &rarr;</a>':'');
-      }else if(d.payment.status==='expired'){
-        document.getElementById('status-area').innerHTML=
-          '<div class="expired-msg">&#9202;</div><span class="status expired">Expired</span>';
-      }else{
-        poll();
-      }
-    }catch(e){poll()}
-  },3000);
+  const paymentId = ${JSON.stringify(payment.id)};
+  const sigRe = /^[1-9A-HJ-NP-Za-km-z]{64,96}$/;
+  function renderStatus(kind, txSig) {
+    const area = document.getElementById('status-area');
+    if (!area) return;
+    area.replaceChildren();
+    const icon = document.createElement('div');
+    icon.className = kind === 'paid' ? 'check' : 'expired-msg';
+    icon.textContent = kind === 'paid' ? '\\u2713' : '\\u23F2';
+    const badge = document.createElement('span');
+    badge.className = 'status ' + kind;
+    badge.textContent = kind === 'paid' ? 'Paid' : 'Expired';
+    area.appendChild(icon);
+    area.appendChild(badge);
+    if (kind === 'paid' && typeof txSig === 'string' && sigRe.test(txSig)) {
+      const a = document.createElement('a');
+      a.className = 'tx-link';
+      a.href = 'https://solscan.io/tx/' + encodeURIComponent(txSig);
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = 'View on Solscan \\u2192';
+      area.appendChild(a);
+    }
+  }
+  function tick() {
+    setTimeout(async () => {
+      try {
+        const r = await fetch('/api/payments/' + encodeURIComponent(paymentId));
+        if (!r.ok) { tick(); return; }
+        const d = await r.json();
+        if (d.payment && d.payment.status === 'paid') {
+          renderStatus('paid', d.payment.txSignature);
+        } else if (d.payment && d.payment.status === 'expired') {
+          renderStatus('expired');
+        } else {
+          tick();
+        }
+      } catch (e) { tick(); }
+    }, 3000);
+  }
+  tick();
 })();
 </script>
 ` : ''}
@@ -1198,7 +1379,12 @@ ${payment.status === 'pending' || payment.status === 'confirming' ? `
 });
 
 function escHtml(s: string): string {
-  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 app.listen(PORT, '0.0.0.0', () => {

@@ -87,14 +87,28 @@ function parsePaymentInput(rawData: string): ParsedSolanaPay | null {
         });
       }
 
+      const parsedAmountNum = params.amount ? Number(params.amount) : NaN;
+      const safeAmount =
+        Number.isFinite(parsedAmountNum) && parsedAmountNum > 0 && parsedAmountNum <= 1e9
+          ? String(parsedAmountNum)
+          : undefined;
+      const safeSplToken =
+        params['spl-token'] && isValidSolanaAddress(params['spl-token'])
+          ? params['spl-token']
+          : undefined;
+      const safeReference =
+        params.reference && isValidSolanaAddress(params.reference)
+          ? params.reference
+          : undefined;
+
       return {
         recipient: recipientPart,
-        amount: params.amount,
-        splToken: params['spl-token'],
-        label: params.label,
-        message: params.message,
-        memo: params.memo,
-        reference: params.reference,
+        amount: safeAmount,
+        splToken: safeSplToken,
+        label: params.label?.slice(0, 80),
+        message: params.message?.slice(0, 200),
+        memo: params.memo?.slice(0, 128),
+        reference: safeReference,
       };
     } catch {
       return null;
