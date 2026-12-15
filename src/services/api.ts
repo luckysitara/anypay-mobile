@@ -570,6 +570,7 @@ export async function createAlertOnBackend(
     threshold: number;
     expoPushToken: string;
     signature: string;
+    timestamp?: number;
   },
   overrideUrl?: string
 ): Promise<PriceAlert> {

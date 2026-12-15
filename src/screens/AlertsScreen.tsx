@@ -163,7 +163,7 @@ export function AlertsScreen() {
           ? `solana:${selectedToken.mintAddress}`
           : selectedToken.id;
 
-      const { signatureBase64, walletBase58 } = await signAlertAction(
+      const { signatureBase64, walletBase58, timestamp } = await signAlertAction(
         'create-alert',
         walletSession.publicKeyBase58!
       );
@@ -177,6 +177,7 @@ export function AlertsScreen() {
           threshold,
           expoPushToken: pushToken || '',
           signature: signatureBase64,
+          timestamp,
         },
         settings.backendBaseUrl
       );

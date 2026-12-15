@@ -98,7 +98,7 @@ function verifyTransferTx(
   }
 }
 
-const MAX_KORA_FEE_UI = 0.05; // 0.05 tokens max fee regardless of estimate
+const MAX_KORA_FEE_BASE = 50_000n; // 0.05 USDC/USDT (6 decimals)
 
 function verifyKoraTransferTx(
   tx: Transaction,
@@ -117,8 +117,7 @@ function verifyKoraTransferTx(
 
   const recipientPk = new PublicKey(recipient);
   const expectedRaw = BigInt(Math.round(uiAmount * 10 ** decimals));
-  const hardCap = BigInt(Math.round(MAX_KORA_FEE_UI * 10 ** decimals));
-  const feeCap = maxFeeBaseUnits < hardCap ? maxFeeBaseUnits : hardCap;
+  const feeCap = maxFeeBaseUnits < MAX_KORA_FEE_BASE ? maxFeeBaseUnits : MAX_KORA_FEE_BASE;
   let mainTransfers = 0;
   let feeTransfers = 0;
 
@@ -192,6 +191,17 @@ function verifyKoraTransferTx(
   if (feeTransfers !== 1) throw new Error(`Expected 1 Kora fee transfer, found ${feeTransfers}.`);
 }
 
+const WSOL_MINT = 'So11111111111111111111111111111111111111112';
+const JUPITER_V6 = 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4';
+const MAX_SOL_OVERHEAD = 15_000_000n; // ~0.015 SOL for fees + rent
+
+const SWAP_IX_PROGRAMS = new Set([
+  'ComputeBudget111111111111111111111111111111',
+  'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
+  JUPITER_V6,
+  ...MEMO_PROGRAMS,
+]);
+
 async function verifySwapTx(
   tx: VersionedTransaction,
   sender: PublicKey,
@@ -209,13 +219,22 @@ async function verifySwapTx(
     );
   }
 
+  const isInputSol = inputMint === WSOL_MINT;
+
   for (const cix of tx.message.compiledInstructions) {
     const progKey = keys[cix.programIdIndex];
     if (!progKey) throw new Error('Transaction references missing program key.');
     const progId = progKey.toBase58();
-    if (!SWAP_PROGRAMS.has(progId)) {
-      throw new Error(`Swap contains unknown program ${progId}. Refusing to sign.`);
-    }
+
+    if (SWAP_IX_PROGRAMS.has(progId)) continue;
+
+    // Allow SOL wrapping: System transfer to sender's own wSOL account
+    if (isInputSol && progId === '11111111111111111111111111111111') continue;
+    // Allow Token SyncNative and CloseAccount for wSOL handling
+    if (isInputSol && (progId === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' ||
+                       progId === 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb')) continue;
+
+    throw new Error(`Swap contains unexpected program ${progId}. Refusing to sign.`);
   }
 
   const conn = new Connection('https://api.mainnet-beta.solana.com', 'confirmed');
@@ -226,49 +245,75 @@ async function verifySwapTx(
   const senderInputAta = getAssociatedTokenAddressSync(inputMintPk, sender, true);
   const recipientOutputAta = getAssociatedTokenAddressSync(outputMintPk, recipientPk, true);
 
-  const simResult = await conn.simulateTransaction(tx, {
-    sigVerify: false,
-    accounts: {
-      addresses: [senderInputAta.toBase58(), recipientOutputAta.toBase58()],
-      encoding: 'jsonParsed',
-    },
-  });
+  const watchAddrs = [senderInputAta.toBase58(), recipientOutputAta.toBase58()];
+  if (isInputSol) watchAddrs.push(sender.toBase58());
+
+  let simResult;
+  try {
+    simResult = await conn.simulateTransaction(tx, {
+      sigVerify: false,
+      accounts: { addresses: watchAddrs, encoding: 'jsonParsed' },
+    });
+  } catch (e: any) {
+    if (e?.message?.includes('429') || e?.message?.includes('Too Many Requests')) {
+      throw new Error('Solana RPC is busy. Please try again in a moment.');
+    }
+    throw e;
+  }
 
   if (simResult.value.err) {
     throw new Error(`Swap simulation failed: ${JSON.stringify(simResult.value.err)}`);
   }
 
-  const accounts = simResult.value.accounts;
-  if (!accounts || accounts.length < 2) {
+  const simAccounts = simResult.value.accounts;
+  if (!simAccounts || simAccounts.length < 2) {
     throw new Error('Swap simulation returned no account data.');
   }
 
-  const senderAcct = accounts[0];
-  const recipientAcct = accounts[1];
+  if (isInputSol) {
+    const solAcct = simAccounts[2];
+    if (!solAcct) throw new Error('Simulation did not return sender SOL account.');
 
-  const senderPostBal = BigInt(
-    (senderAcct?.data as any)?.parsed?.info?.tokenAmount?.amount ?? '0'
-  );
+    const solPostBal = BigInt(solAcct.lamports);
+    const solPreBal = BigInt((await conn.getBalance(sender, 'confirmed')));
+    const solSpent = solPreBal - solPostBal;
+    if (solSpent > maxInAmount + MAX_SOL_OVERHEAD) {
+      throw new Error(
+        `Swap spends ${solSpent} lamports, exceeds max ${maxInAmount + MAX_SOL_OVERHEAD}.`
+      );
+    }
+  } else {
+    const senderAcct = simAccounts[0];
+    if (!senderAcct?.data) {
+      throw new Error('Simulation did not return sender token account.');
+    }
+    const senderPostBal = BigInt(
+      (senderAcct.data as any)?.parsed?.info?.tokenAmount?.amount ?? ''
+    );
+    const senderPreInfo = await conn.getTokenAccountBalance(senderInputAta, 'confirmed')
+      .catch(() => null);
+    if (!senderPreInfo) throw new Error('Could not read sender token balance.');
+    const senderPreBal = BigInt(senderPreInfo.value.amount);
+    const spent = senderPreBal - senderPostBal;
+    if (spent > maxInAmount) {
+      throw new Error(
+        `Swap spends ${spent} input tokens, exceeds max ${maxInAmount}. Refusing to sign.`
+      );
+    }
+  }
+
+  const recipientAcct = simAccounts[1];
+  if (!recipientAcct?.data) {
+    throw new Error('Simulation did not return merchant token account.');
+  }
   const recipientPostBal = BigInt(
-    (recipientAcct?.data as any)?.parsed?.info?.tokenAmount?.amount ?? '0'
+    (recipientAcct.data as any)?.parsed?.info?.tokenAmount?.amount ?? ''
   );
-
-  const [senderPreInfo, recipientPreInfo] = await Promise.all([
-    conn.getTokenAccountBalance(senderInputAta, 'confirmed').catch(() => null),
-    conn.getTokenAccountBalance(recipientOutputAta, 'confirmed').catch(() => null),
-  ]);
-
-  const senderPreBal = BigInt(senderPreInfo?.value?.amount ?? '0');
+  const recipientPreInfo = await conn.getTokenAccountBalance(recipientOutputAta, 'confirmed')
+    .catch(() => null);
   const recipientPreBal = BigInt(recipientPreInfo?.value?.amount ?? '0');
-
-  const spent = senderPreBal - senderPostBal;
   const received = recipientPostBal - recipientPreBal;
 
-  if (spent > maxInAmount) {
-    throw new Error(
-      `Swap spends ${spent} input tokens, exceeds max ${maxInAmount}. Refusing to sign.`
-    );
-  }
   if (received < minOutAmount) {
     throw new Error(
       `Swap delivers ${received} output tokens to merchant, below minimum ${minOutAmount}.`
@@ -762,9 +807,9 @@ export async function signAndSendSwapPayment(
         Buffer.from(built.transactionBase64, 'base64')
       );
 
-      const slippageMul = 1 + (quoteResponse.slippageBps / 10_000);
-      const maxIn = BigInt(Math.ceil(Number(quoteResponse.inAmount) * slippageMul));
-      const minOut = BigInt(quoteResponse.otherAmountThreshold || quoteResponse.outAmount);
+      const exactOut = quoteResponse.swapMode === 'ExactOut';
+      const maxIn = BigInt(exactOut ? quoteResponse.otherAmountThreshold : quoteResponse.inAmount);
+      const minOut = BigInt(exactOut ? quoteResponse.outAmount : quoteResponse.otherAmountThreshold);
 
       await verifySwapTx(
         versionedTx,
@@ -816,9 +861,11 @@ export async function signAlertAction(
   action: 'delete' | 'dismiss' | 'create-alert',
   identifier: string,
   authToken?: string
-): Promise<{ signatureBase64: string; walletBase58: string }> {
+): Promise<{ signatureBase64: string; walletBase58: string; timestamp?: number }> {
   const transact = await getMwaTransact();
   if (!transact) throw new Error('Wallet adapter unavailable.');
+
+  const ts = Math.floor(Date.now() / 1000);
 
   const result = await transact(async (wallet: any) => {
     const auth = await authorizeSession(wallet, 'mainnet-beta', authToken);
@@ -826,7 +873,13 @@ export async function signAlertAction(
     if (!account?.address) throw new Error('No authorized account.');
 
     const pubkey = decodeAccountPublicKey(account.address);
-    const msgBytes = new TextEncoder().encode(`anypay:${action}:${identifier}`);
+    const walletAddr = pubkey.toBase58();
+
+    // For create-alert, sign over the wallet address (from MWA, not passed in) + timestamp
+    const msg = action === 'create-alert'
+      ? `anypay:create-alert:${walletAddr}:${ts}`
+      : `anypay:${action}:${identifier}`;
+    const msgBytes = new TextEncoder().encode(msg);
 
     const [signedMsg] = await wallet.signMessages({
       addresses: [account.address],
@@ -836,9 +889,10 @@ export async function signAlertAction(
     const sig = Buffer.from(signedMsg.slice(-64));
     return {
       signatureBase64: sig.toString('base64'),
-      walletBase58: pubkey.toBase58(),
+      walletBase58: walletAddr,
+      timestamp: action === 'create-alert' ? ts : undefined,
     };
   });
 
-  return result as { signatureBase64: string; walletBase58: string };
+  return result as { signatureBase64: string; walletBase58: string; timestamp?: number };
 }
