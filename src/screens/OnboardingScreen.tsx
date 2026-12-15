@@ -8,7 +8,7 @@ import {
   ActivityIndicator,
   Image,
   Animated,
-  PanResponder,
+  Easing,
   StatusBar,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -31,9 +31,10 @@ import {
   PieChartIcon,
 } from '../components/Icons';
 
-const { width: SCREEN_W } = Dimensions.get('window');
-const STAGE_W = Math.min(SCREEN_W, 420);
-const STAGE_H = 350;
+const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get('window');
+const STAGE_W = Math.min(SCREEN_W, 400);
+const STAGE_H = Math.min(340, Math.max(270, Math.round(SCREEN_H * 0.40)));
+const SLIDE_DURATION_MS = 4200;
 
 const TOKEN_LOGOS = {
   SOL: 'https://assets.coingecko.com/coins/images/4128/small/solana.png',
@@ -53,9 +54,9 @@ interface SlideMeta {
 const SLIDES: SlideMeta[] = [
   {
     pillLabel: 'AnyPay, Simplified',
-    title: 'Pay With Any Token,\nSettle in USDC',
+    title: 'Pay & Settle\nWith Any Token',
     subtitle:
-      'Scan a QR or tap phones over NFC. Pay with SOL, SKR, or auto-split multiple tokens while merchants receive exact USDC.',
+      'Scan a QR or tap phones over NFC. Pay with SOL, SKR, or auto-split multiple tokens — and settle in stablecoins or any Solana token.',
   },
   {
     pillLabel: 'Powered by CoinGecko',
@@ -89,6 +90,7 @@ function TokenOrb({
   const [failed, setFailed] = useState(false);
   return (
     <View
+      pointerEvents="none"
       style={[
         styles.orbOuter,
         {
@@ -139,6 +141,7 @@ function BadgeOrb({
 }) {
   return (
     <View
+      pointerEvents="none"
       style={[
         styles.orbOuter,
         {
@@ -178,7 +181,11 @@ function DarkChip({
   left: number;
   children: React.ReactNode;
 }) {
-  return <View style={[styles.darkChip, { top, left }]}>{children}</View>;
+  return (
+    <View pointerEvents="none" style={[styles.darkChip, { top, left }]}>
+      {children}
+    </View>
+  );
 }
 
 function OrbitalBackdrop() {
@@ -188,8 +195,9 @@ function OrbitalBackdrop() {
       height={STAGE_H}
       viewBox="0 0 380 350"
       style={StyleSheet.absoluteFill}
+      pointerEvents="none"
     >
-      {/* Concentric rounded orbital tracks (matching reference geometry) */}
+      {/* Concentric rounded orbital tracks */}
       <Rect
         x="82"
         y="124"
@@ -222,22 +230,18 @@ function OrbitalBackdrop() {
       />
 
       {/* Crisp white 4-point sparkles */}
-      {/* Top-left sparkle */}
       <Path
         d="M54 68 Q54 83 68 83 Q54 83 54 98 Q54 83 40 83 Q54 83 54 68 Z"
         fill="#FFFFFF"
       />
-      {/* Top-right large sparkle */}
       <Path
         d="M242 28 Q242 54 260 54 Q242 54 242 80 Q242 54 224 54 Q242 54 242 28 Z"
         fill="#FFFFFF"
       />
-      {/* Bottom-center small sparkle */}
       <Path
         d="M246 210 Q246 220 255 220 Q246 220 246 230 Q246 220 237 220 Q246 220 246 210 Z"
         fill="#FFFFFF"
       />
-      {/* Bottom-left small sparkle */}
       <Path
         d="M122 252 Q122 263 131 263 Q122 263 122 274 Q122 263 113 263 Q122 263 122 252 Z"
         fill="#FFFFFF"
@@ -271,21 +275,24 @@ export function OnboardingScreen() {
   const [page, setPage] = useState(0);
   const fadeAnim = useRef(new Animated.Value(1)).current;
   const slideAnim = useRef(new Animated.Value(0)).current;
+  const progressAnim = useRef(new Animated.Value(0)).current;
 
-  const goToPage = (nextPage: number) => {
-    const clamped = Math.max(0, Math.min(SLIDES.length - 1, nextPage));
-    if (clamped === page) return;
+  const jumpToPage = (target: number) => {
+    const next = ((target % SLIDES.length) + SLIDES.length) % SLIDES.length;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setPage(clamped);
+    setPage(next);
   };
 
+  // Auto-play animated story progress bar + smooth slide transition, looping 0 -> 1 -> 2 -> 0
   useEffect(() => {
     fadeAnim.setValue(0.35);
     slideAnim.setValue(10);
-    Animated.parallel([
+    progressAnim.setValue(0);
+
+    const entrance = Animated.parallel([
       Animated.timing(fadeAnim, {
         toValue: 1,
-        duration: 240,
+        duration: 280,
         useNativeDriver: true,
       }),
       Animated.spring(slideAnim, {
@@ -294,25 +301,33 @@ export function OnboardingScreen() {
         tension: 70,
         useNativeDriver: true,
       }),
-    ]).start();
-  }, [page, fadeAnim, slideAnim]);
+    ]);
+    entrance.start();
 
-  const pageRef = useRef(page);
-  pageRef.current = page;
+    if (isConnecting) {
+      return () => {
+        entrance.stop();
+      };
+    }
 
-  const panResponder = useRef(
-    PanResponder.create({
-      onMoveShouldSetPanResponder: (_evt, gesture) =>
-        Math.abs(gesture.dx) > 18 && Math.abs(gesture.dx) > Math.abs(gesture.dy),
-      onPanResponderRelease: (_evt, gesture) => {
-        if (gesture.dx < -40 && pageRef.current < SLIDES.length - 1) {
-          goToPage(pageRef.current + 1);
-        } else if (gesture.dx > 40 && pageRef.current > 0) {
-          goToPage(pageRef.current - 1);
-        }
-      },
-    })
-  ).current;
+    const barAnim = Animated.timing(progressAnim, {
+      toValue: 1,
+      duration: SLIDE_DURATION_MS,
+      easing: Easing.linear,
+      useNativeDriver: false,
+    });
+
+    barAnim.start(({ finished }) => {
+      if (finished) {
+        setPage((prev) => (prev + 1) % SLIDES.length);
+      }
+    });
+
+    return () => {
+      entrance.stop();
+      barAnim.stop();
+    };
+  }, [page, isConnecting, fadeAnim, slideAnim, progressAnim]);
 
   const handleConnect = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -326,14 +341,17 @@ export function OnboardingScreen() {
   };
 
   const slide = SLIDES[page];
-  const isLast = page === SLIDES.length - 1;
-
-  // Responsive horizontal scaling factor for orbital coordinates (base 380px)
   const sx = (x: number) => (x / 380) * STAGE_W;
+  const sy = (y: number) => (y / 350) * STAGE_H;
+
+  const activeBarWidth = progressAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0%', '100%'],
+  });
 
   return (
-    <View style={styles.root} {...panResponder.panHandlers}>
-      <StatusBar barStyle="dark-content" backgroundColor="#D2F8E8" />
+    <View style={styles.root}>
+      <StatusBar barStyle="dark-content" backgroundColor="#CCF7E5" />
 
       {/* Seamless mint-emerald top wash fading smoothly into pure white */}
       <LinearGradient
@@ -342,184 +360,163 @@ export function OnboardingScreen() {
         start={{ x: 0.5, y: 0 }}
         end={{ x: 0.5, y: 1 }}
         style={StyleSheet.absoluteFill}
+        pointerEvents="none"
       />
 
-      {/* Top 3-Segment Story Progress Bar */}
+      {/* Top 3-Segment Auto-Filling Story Progress Bar */}
       <View style={[styles.topHeader, { paddingTop: insets.top + 14 }]}>
         <View style={styles.progressRow}>
           {SLIDES.map((_, idx) => (
             <Pressable
               key={idx}
-              onPress={() => goToPage(idx)}
+              onPress={() => jumpToPage(idx)}
               hitSlop={10}
               style={styles.progressTrack}
             >
-              <View
-                style={[
-                  styles.progressFill,
-                  idx <= page && styles.progressFillActive,
-                ]}
-              />
+              {idx < page ? (
+                <View style={[styles.progressFill, { width: '100%' }]} />
+              ) : idx === page ? (
+                <Animated.View style={[styles.progressFill, { width: activeBarWidth }]} />
+              ) : null}
             </Pressable>
           ))}
         </View>
-        {!isLast ? (
-          <Pressable
-            onPress={handleSkip}
-            hitSlop={10}
-            style={({ pressed }) => [styles.topSkipBtn, pressed && { opacity: 0.6 }]}
-          >
-            <Text style={styles.topSkipText}>Skip</Text>
-          </Pressable>
-        ) : (
-          <View style={styles.topSkipSpacer} />
-        )}
+        <Pressable
+          onPress={handleSkip}
+          hitSlop={10}
+          style={({ pressed }) => [styles.topSkipBtn, pressed && { opacity: 0.6 }]}
+        >
+          <Text style={styles.topSkipText}>Skip</Text>
+        </Pressable>
       </View>
 
-      {/* Centerpiece Orbital Stage */}
-      <Animated.View
-        style={[
-          styles.stageWrap,
-          {
-            opacity: fadeAnim,
-            transform: [{ translateY: slideAnim }],
-          },
-        ]}
-      >
-        <View style={styles.stage}>
+      {/* Centerpiece Orbital Stage (tap left/right halves to step manually) */}
+      <View style={styles.stageWrap}>
+        <Animated.View
+          style={[
+            styles.stage,
+            {
+              opacity: fadeAnim,
+              transform: [{ translateY: slideAnim }],
+            },
+          ]}
+        >
           <OrbitalBackdrop />
 
           {/* Slide-specific floating orbs & dark emerald icon chips */}
           {page === 0 ? (
             <>
-              <TokenOrb uri={TOKEN_LOGOS.SOL} fallback="SOL" fallbackBg="#111827" size={76} top={58} left={sx(88)} />
-              <TokenOrb uri={TOKEN_LOGOS.USDC} fallback="USDC" fallbackBg="#2775CA" size={56} top={98} left={sx(192)} />
-              <TokenOrb uri={TOKEN_LOGOS.SKR} fallback="SKR" fallbackBg="#09BE74" size={50} top={74} left={sx(282)} />
-              <TokenOrb uri={TOKEN_LOGOS.BONK} fallback="BONK" fallbackBg="#F59E0B" size={56} top={228} left={sx(52)} />
-              <TokenOrb uri={TOKEN_LOGOS.JUP} fallback="JUP" fallbackBg="#7C5CFF" size={56} top={212} left={sx(122)} />
-              <TokenOrb uri={TOKEN_LOGOS.USDT} fallback="USDT" fallbackBg="#26A17B" size={68} top={210} left={sx(264)} />
+              <TokenOrb uri={TOKEN_LOGOS.SOL} fallback="SOL" fallbackBg="#111827" size={72} top={sy(54)} left={sx(88)} />
+              <TokenOrb uri={TOKEN_LOGOS.USDC} fallback="USDC" fallbackBg="#2775CA" size={54} top={sy(94)} left={sx(192)} />
+              <TokenOrb uri={TOKEN_LOGOS.SKR} fallback="SKR" fallbackBg="#09BE74" size={48} top={sy(72)} left={sx(282)} />
+              <TokenOrb uri={TOKEN_LOGOS.BONK} fallback="BONK" fallbackBg="#F59E0B" size={54} top={sy(224)} left={sx(52)} />
+              <TokenOrb uri={TOKEN_LOGOS.JUP} fallback="JUP" fallbackBg="#7C5CFF" size={54} top={sy(208)} left={sx(122)} />
+              <TokenOrb uri={TOKEN_LOGOS.USDT} fallback="USDT" fallbackBg="#26A17B" size={64} top={sy(208)} left={sx(264)} />
 
-              <DarkChip top={146} left={sx(34)}>
+              <DarkChip top={sy(144)} left={sx(34)}>
                 <ScanIcon size={17} color="#FFFFFF" />
               </DarkChip>
-              <DarkChip top={156} left={sx(298)}>
+              <DarkChip top={sy(154)} left={sx(298)}>
                 <StoreIcon size={17} color="#FFFFFF" />
               </DarkChip>
-              <DarkChip top={262} left={sx(176)}>
+              <DarkChip top={sy(258)} left={sx(176)}>
                 <SwapVerticalIcon size={17} color="#FFFFFF" />
               </DarkChip>
             </>
           ) : page === 1 ? (
             <>
-              <BadgeOrb label="$1,482" sub="+4.1%" bg="#FFFFFF" textColor="#059B5E" size={76} top={58} left={sx(88)} />
-              <TokenOrb uri={TOKEN_LOGOS.SKR} fallback="SKR" fallbackBg="#09BE74" size={56} top={98} left={sx(192)} />
-              <BadgeOrb label="GT 94" sub="Safe" bg="#E6F9F0" textColor="#047857" size={52} top={74} left={sx(280)} />
-              <BadgeOrb label=".skr" bg="#111827" textColor="#14F195" size={54} top={228} left={sx(54)} />
-              <TokenOrb uri={TOKEN_LOGOS.SOL} fallback="SOL" fallbackBg="#111827" size={56} top={212} left={sx(122)} />
-              <BadgeOrb label="51M+" sub="Tokens" bg="#EDE9FE" textColor="#6D28D9" size={68} top={210} left={sx(264)} />
+              <BadgeOrb label="$1,482" sub="+4.1%" bg="#FFFFFF" textColor="#059B5E" size={72} top={sy(54)} left={sx(88)} />
+              <TokenOrb uri={TOKEN_LOGOS.SKR} fallback="SKR" fallbackBg="#09BE74" size={54} top={sy(94)} left={sx(192)} />
+              <BadgeOrb label="GT 94" sub="Safe" bg="#E6F9F0" textColor="#047857" size={50} top={sy(72)} left={sx(280)} />
+              <BadgeOrb label=".skr" bg="#111827" textColor="#14F195" size={52} top={sy(224)} left={sx(54)} />
+              <TokenOrb uri={TOKEN_LOGOS.SOL} fallback="SOL" fallbackBg="#111827" size={54} top={sy(208)} left={sx(122)} />
+              <BadgeOrb label="51M+" sub="Tokens" bg="#EDE9FE" textColor="#6D28D9" size={64} top={sy(208)} left={sx(264)} />
 
-              <DarkChip top={146} left={sx(34)}>
+              <DarkChip top={sy(144)} left={sx(34)}>
                 <BellIcon size={17} color="#FFFFFF" />
               </DarkChip>
-              <DarkChip top={156} left={sx(298)}>
+              <DarkChip top={sy(154)} left={sx(298)}>
                 <TrendingUpIcon size={17} color="#FFFFFF" />
               </DarkChip>
-              <DarkChip top={262} left={sx(176)}>
+              <DarkChip top={sy(258)} left={sx(176)}>
                 <PieChartIcon size={17} color="#FFFFFF" />
               </DarkChip>
             </>
           ) : (
             <>
-              <BadgeOrb label="Seeker" sub="Vault" bg="#064E3B" textColor="#FFFFFF" size={76} top={58} left={sx(88)} />
-              <BadgeOrb label="Phantom" bg="#7C5CFF" textColor="#FFFFFF" size={56} top={98} left={sx(192)} />
-              <BadgeOrb label="Solflare" bg="#F59E0B" textColor="#FFFFFF" size={52} top={74} left={sx(280)} />
-              <TokenOrb uri={TOKEN_LOGOS.SOL} fallback="SOL" fallbackBg="#111827" size={54} top={228} left={sx(54)} />
-              <TokenOrb uri={TOKEN_LOGOS.USDC} fallback="USDC" fallbackBg="#2775CA" size={56} top={212} left={sx(122)} />
-              <BadgeOrb label="0 Keys" sub="in APK" bg="#E6F9F0" textColor="#047857" size={68} top={210} left={sx(264)} />
+              <BadgeOrb label="Seeker" sub="Vault" bg="#064E3B" textColor="#FFFFFF" size={72} top={sy(54)} left={sx(88)} />
+              <BadgeOrb label="Phantom" bg="#7C5CFF" textColor="#FFFFFF" size={54} top={sy(94)} left={sx(192)} />
+              <BadgeOrb label="Solflare" bg="#F59E0B" textColor="#FFFFFF" size={50} top={sy(72)} left={sx(280)} />
+              <TokenOrb uri={TOKEN_LOGOS.SOL} fallback="SOL" fallbackBg="#111827" size={52} top={sy(224)} left={sx(54)} />
+              <TokenOrb uri={TOKEN_LOGOS.USDC} fallback="USDC" fallbackBg="#2775CA" size={54} top={sy(208)} left={sx(122)} />
+              <BadgeOrb label="0 Keys" sub="in APK" bg="#E6F9F0" textColor="#047857" size={64} top={sy(208)} left={sx(264)} />
 
-              <DarkChip top={146} left={sx(34)}>
+              <DarkChip top={sy(144)} left={sx(34)}>
                 <ShieldCheckIcon size={17} color="#FFFFFF" />
               </DarkChip>
-              <DarkChip top={156} left={sx(298)}>
+              <DarkChip top={sy(154)} left={sx(298)}>
                 <WalletIcon size={17} color="#FFFFFF" />
               </DarkChip>
-              <DarkChip top={262} left={sx(176)}>
+              <DarkChip top={sy(258)} left={sx(176)}>
                 <GlobeIcon size={17} color="#FFFFFF" />
               </DarkChip>
             </>
           )}
 
-          {/* Center White Floating Brand Pill (with real AnyPayLogo) */}
-          <View style={styles.centerPillWrap}>
+          {/* Center White Floating Brand Pill */}
+          <View pointerEvents="none" style={[styles.centerPillWrap, { top: sy(140) }]}>
             <View style={styles.centerPill}>
               <AnyPayLogo size={30} />
               <Text style={styles.centerPillText}>{slide.pillLabel}</Text>
             </View>
           </View>
-        </View>
-      </Animated.View>
 
-      {/* Bottom Copy + Capsule CTA */}
-      <Animated.View
-        style={[
-          styles.bottomSection,
-          {
-            paddingBottom: Math.max(insets.bottom + 18, 28),
-            opacity: fadeAnim,
-          },
-        ]}
-      >
-        <View style={styles.copyBlock}>
+          {/* Invisible left/right story tap zones strictly inside the stage */}
+          <View style={styles.storyTapOverlay}>
+            <Pressable style={styles.storyTapHalf} onPress={() => jumpToPage(page - 1)} />
+            <Pressable style={styles.storyTapHalf} onPress={() => jumpToPage(page + 1)} />
+          </View>
+        </Animated.View>
+      </View>
+
+      {/* Bottom Copy + Always-Available Capsule CTA */}
+      <View style={[styles.bottomSection, { paddingBottom: Math.max(insets.bottom + 18, 28) }]}>
+        <Animated.View style={[styles.copyBlock, { opacity: fadeAnim }]}>
           <Text style={styles.headline}>{slide.title}</Text>
           <Text style={styles.subtitle}>{slide.subtitle}</Text>
-        </View>
+        </Animated.View>
 
         <View style={styles.ctaWrap}>
-          {isLast ? (
-            <>
-              <Pressable
-                onPress={handleConnect}
-                disabled={isConnecting}
-                style={({ pressed }) => [styles.ctaShadow, pressed && { opacity: 0.9, transform: [{ scale: 0.98 }] }]}
-              >
-                <LinearGradient
-                  colors={[...Gradients.accent]}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 0 }}
-                  style={[styles.ctaPill, { minWidth: 236 }]}
-                >
-                  {isConnecting ? (
-                    <ActivityIndicator color="#FFFFFF" size="small" />
-                  ) : (
-                    <Text style={styles.ctaText}>Connect Wallet  →</Text>
-                  )}
-                </LinearGradient>
-              </Pressable>
-
-              <Pressable
-                onPress={handleSkip}
-                style={({ pressed }) => [styles.exploreBtn, pressed && { opacity: 0.65 }]}
-              >
-                <Text style={styles.exploreText}>Explore first</Text>
-              </Pressable>
-            </>
-          ) : (
-            <Pressable
-              onPress={() => goToPage(page + 1)}
-              style={({ pressed }) => [styles.ctaShadow, pressed && { opacity: 0.9, transform: [{ scale: 0.98 }] }]}
+          <Pressable
+            onPress={handleConnect}
+            disabled={isConnecting}
+            style={({ pressed }) => [
+              styles.ctaShadow,
+              pressed && { opacity: 0.9, transform: [{ scale: 0.98 }] },
+            ]}
+          >
+            <LinearGradient
+              colors={[...Gradients.accent]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
+              style={styles.ctaPill}
             >
-              <LinearGradient
-                colors={[...Gradients.accent]}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 0 }}
-                style={styles.ctaPill}
-              >
-                <Text style={styles.ctaText}>Next  →</Text>
-              </LinearGradient>
-            </Pressable>
-          )}
+              {isConnecting ? (
+                <ActivityIndicator color="#FFFFFF" size="small" />
+              ) : (
+                <Text style={styles.ctaText}>Connect Wallet  →</Text>
+              )}
+            </LinearGradient>
+          </Pressable>
+
+          <Pressable
+            onPress={handleSkip}
+            style={({ pressed }) => [styles.exploreBtn, pressed && { opacity: 0.65 }]}
+          >
+            <Text style={styles.exploreText}>Explore first</Text>
+          </Pressable>
         </View>
-      </Animated.View>
+      </View>
     </View>
   );
 }
@@ -532,6 +529,7 @@ const styles = StyleSheet.create({
   topHeader: {
     paddingHorizontal: 22,
     gap: 10,
+    zIndex: 20,
   },
   progressRow: {
     flexDirection: 'row',
@@ -547,12 +545,8 @@ const styles = StyleSheet.create({
   },
   progressFill: {
     height: '100%',
-    width: '0%',
     borderRadius: 999,
     backgroundColor: Colors.emeraldDark,
-  },
-  progressFillActive: {
-    width: '100%',
   },
   topSkipBtn: {
     alignSelf: 'flex-end',
@@ -564,19 +558,25 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: Colors.emeraldDark,
   },
-  topSkipSpacer: {
-    height: 22,
-  },
 
   stageWrap: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
   },
   stage: {
     width: STAGE_W,
     height: STAGE_H,
     position: 'relative',
+  },
+  storyTapOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    flexDirection: 'row',
+    zIndex: 10,
+  },
+  storyTapHalf: {
+    flex: 1,
   },
 
   orbOuter: {
@@ -622,7 +622,6 @@ const styles = StyleSheet.create({
 
   centerPillWrap: {
     position: 'absolute',
-    top: 142,
     left: 0,
     right: 0,
     alignItems: 'center',
@@ -655,16 +654,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 28,
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 28,
+    gap: 24,
+    zIndex: 20,
   },
   copyBlock: {
     alignItems: 'center',
-    gap: 12,
+    gap: 10,
   },
   headline: {
     fontFamily: Fonts.extraBold,
-    fontSize: 30,
-    lineHeight: 37,
+    fontSize: 29,
+    lineHeight: 36,
     color: Colors.textPrimary,
     textAlign: 'center',
     letterSpacing: -0.7,
@@ -675,12 +675,12 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     color: Colors.textSecondary,
     textAlign: 'center',
-    maxWidth: 320,
+    maxWidth: 324,
   },
 
   ctaWrap: {
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
   },
   ctaShadow: {
     borderRadius: 999,
@@ -691,7 +691,7 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
   ctaPill: {
-    minWidth: 176,
+    minWidth: 236,
     height: 54,
     paddingHorizontal: 32,
     borderRadius: 999,
